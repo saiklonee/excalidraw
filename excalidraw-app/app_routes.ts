@@ -8,4 +8,7 @@
  */
 export const APP_ROUTES = {
   excalidrawPlusExport: "/excalidraw-plus-export",
+  dashboard: "/dashboard",
+  edit: "/edit",
+  privacy: "/privacy",
 } as const;

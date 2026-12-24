@@ -17,6 +17,14 @@ interface ImportMetaEnv {
 
   VITE_APP_FIREBASE_CONFIG: string;
 
+  // Firebase project for accounts and saved drawings (JSON). Accounts are off
+  // when empty.
+  VITE_APP_ACCOUNTS_FIREBASE_CONFIG: string;
+  // set to "true" to use the local Firebase emulators for accounts
+  VITE_APP_ACCOUNTS_EMULATOR: string;
+  // shown on the privacy page
+  VITE_APP_ACCOUNTS_CONTACT_EMAIL: string;
+
   // whether to disable live reload / HMR. Usuaully what you want to do when
   // debugging Service Workers.
   VITE_APP_DEV_DISABLE_LIVE_RELOAD: string;

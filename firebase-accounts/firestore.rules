@@ -1,0 +1,95 @@
+rules_version = '2';
+
+// The site has no server, so these rules are all that keeps one account's
+// drawings away from another's.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isName(value) {
+      return value is string && value.size() > 0 && value.size() <= 200;
+    }
+
+    function isParentId(value) {
+      return value == null || (value is string && value.size() > 0 && value.size() <= 128);
+    }
+
+    match /users/{uid} {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+
+      // the time of this write, or left as it was
+      function isWriteTime() {
+        return request.resource.data.updatedAt == request.time
+          || (resource != null && request.resource.data.updatedAt == resource.data.updatedAt);
+      }
+
+      function isChunk() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['data', 'revision'])
+          && data.data is bytes
+          && data.data.size() <= 900000
+          && data.revision is int;
+      }
+
+      allow read, delete: if isOwner();
+      allow create, update: if isOwner()
+        && request.resource.data.keys().hasOnly(['displayName', 'createdAt'])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() <= 100
+        && request.resource.data.createdAt is timestamp;
+
+      match /folders/{folderId} {
+        allow read, delete: if isOwner();
+        allow create, update: if isOwner()
+          && request.resource.data.keys().hasOnly(['name', 'parentId', 'updatedAt'])
+          && isName(request.resource.data.name)
+          && isParentId(request.resource.data.parentId)
+          && isWriteTime();
+      }
+
+      match /drawings/{drawingId} {
+        function isDrawing() {
+          let data = request.resource.data;
+          return data.keys().hasOnly(['name', 'parentId', 'revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt'])
+            && isName(data.name)
+            && isParentId(data.parentId)
+            && data.revision is int
+            && data.saveId is string && data.saveId.size() <= 64
+            && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 6
+            && data.imageIds is list && data.imageIds.size() <= 2000
+            && isWriteTime();
+        }
+
+        allow read, delete: if isOwner();
+        allow create: if isOwner() && isDrawing() && request.resource.data.revision == 1;
+        // a save has to build on the latest revision
+        allow update: if isOwner() && isDrawing()
+          && (request.resource.data.revision == resource.data.revision + 1
+            || !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['revision', 'saveId', 'chunkCount', 'imageIds']));
+
+        match /chunks/{index} {
+          allow read, delete: if isOwner();
+          allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
+        }
+      }
+
+      match /images/{imageId} {
+        allow read, delete: if isOwner();
+        allow create, update: if isOwner()
+          && request.resource.data.keys().hasOnly(['mimeType', 'chunkCount', 'createdAt'])
+          && request.resource.data.mimeType is string
+          && request.resource.data.mimeType.size() <= 100
+          && request.resource.data.chunkCount is int
+          && request.resource.data.chunkCount >= 1
+          && request.resource.data.chunkCount <= 5
+          && request.resource.data.createdAt == request.time;
+
+        match /chunks/{index} {
+          allow read, delete: if isOwner();
+          allow create, update: if isOwner() && index.matches('[0-4]') && isChunk();
+        }
+      }
+    }
+  }
+}
