@@ -1,4 +1,4 @@
-import { eyeIcon } from "@excalidraw/excalidraw/components/icons";
+import { eyeIcon, loginIcon } from "@excalidraw/excalidraw/components/icons";
 import { MainMenu } from "@excalidraw/excalidraw/index";
 import React from "react";
 
@@ -6,6 +6,8 @@ import { isDevEnv } from "@excalidraw/common";
 
 import type { Theme } from "@excalidraw/element/types";
 
+import { hasSignedInHint, isAccountsEnabled } from "../accounts/config";
+import { APP_ROUTES } from "../app_routes";
 import { LanguageList } from "../app-language/LanguageList";
 
 import { saveDebugState } from "./DebugCanvas";
@@ -19,6 +21,14 @@ export const AppMainMenu: React.FC<{
 }> = React.memo((props) => {
   return (
     <MainMenu>
+      {isAccountsEnabled && (
+        <MainMenu.Item
+          icon={loginIcon}
+          onSelect={() => window.location.assign(APP_ROUTES.dashboard)}
+        >
+          {hasSignedInHint() ? "My drawings" : "Sign in"}
+        </MainMenu.Item>
+      )}
       <MainMenu.DefaultItems.LoadScene />
       <MainMenu.DefaultItems.SaveToActiveFile />
       <MainMenu.DefaultItems.Export />

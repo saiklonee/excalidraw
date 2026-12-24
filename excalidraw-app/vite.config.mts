@@ -143,6 +143,9 @@ export default defineConfig(({ mode }) => {
   // so we don't precache it (the app caches it once the TTD dialog is opened,
   // see `cacheMermaidChunks`). Populated at build time by `lazyChunksPlugin`.
   const mermaidChunkFileNames = new Set<string>();
+  // the accounts pages with their part of Firebase, which most visitors don't
+  // need. Cached once they're opened (see "lazy-chunks" below).
+  const accountsChunkFileNames = new Set<string>();
   // https://vitejs.dev/config/
   return {
     css: {
@@ -229,6 +232,10 @@ export default defineConfig(({ mode }) => {
         mermaidChunkFileNames,
         MERMAID_CHUNKS_LIST_NAME,
       ),
+      lazyChunksPlugin(
+        /[\\/]accounts[\\/]AccountsApp\.tsx$/,
+        accountsChunkFileNames,
+      ),
       react(),
       checker({
         typescript: true,
@@ -277,12 +284,14 @@ export default defineConfig(({ mode }) => {
             // require network anyway
             "**/firebaseSDK-*.js",
           ],
-          // mermaid chunks are excluded here rather than via `globIgnores`
-          // as their file names are arbitrary
+          // these are excluded here rather than via `globIgnores` as their
+          // file names are arbitrary
           manifestTransforms: [
             (entries) => ({
               manifest: entries.filter(
-                (entry) => !mermaidChunkFileNames.has(entry.url),
+                (entry) =>
+                  !mermaidChunkFileNames.has(entry.url) &&
+                  !accountsChunkFileNames.has(entry.url),
               ),
               warnings: [],
             }),

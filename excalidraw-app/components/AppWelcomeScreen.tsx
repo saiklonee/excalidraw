@@ -1,6 +1,10 @@
+import { loginIcon } from "@excalidraw/excalidraw/components/icons";
 import { useI18n } from "@excalidraw/excalidraw/i18n";
 import { WelcomeScreen } from "@excalidraw/excalidraw/index";
 import React from "react";
+
+import { hasSignedInHint, isAccountsEnabled } from "../accounts/config";
+import { APP_ROUTES } from "../app_routes";
 
 export const AppWelcomeScreen: React.FC<{
   onCollabDialogOpen: () => any;
@@ -30,6 +34,14 @@ export const AppWelcomeScreen: React.FC<{
             <WelcomeScreen.Center.MenuItemLiveCollaborationTrigger
               onSelect={() => props.onCollabDialogOpen()}
             />
+          )}
+          {isAccountsEnabled && (
+            <WelcomeScreen.Center.MenuItem
+              icon={loginIcon}
+              onSelect={() => window.location.assign(APP_ROUTES.dashboard)}
+            >
+              {hasSignedInHint() ? "My drawings" : "Sign in"}
+            </WelcomeScreen.Center.MenuItem>
           )}
         </WelcomeScreen.Center.Menu>
       </WelcomeScreen.Center>

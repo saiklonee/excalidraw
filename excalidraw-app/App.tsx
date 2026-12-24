@@ -32,7 +32,15 @@ import {
   isDevEnv,
 } from "@excalidraw/common";
 import polyfill from "@excalidraw/excalidraw/polyfill";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
 import { t } from "@excalidraw/excalidraw/i18n";
 
@@ -136,6 +144,8 @@ import DebugCanvas, {
 import { useSimulatedCollaborators } from "./debugCollaborators";
 import { AIComponents } from "./components/AI";
 import { ExcalidrawPlusIframeExport } from "./ExcalidrawPlusIframeExport";
+import AccountsUnavailable from "./accounts/AccountsUnavailable";
+import { openAccountsPages } from "./accounts/config";
 import { fontProviders } from "./data/googleFonts";
 
 import "./index.scss";
@@ -1199,7 +1209,16 @@ const ExcalidrawWrapper = () => {
   );
 };
 
+// with its own part of Firebase, which only drawing doesn't need
+const AccountsApp = lazy(() =>
+  import("./accounts/AccountsApp").catch((error) => {
+    console.error(error);
+    return { default: AccountsUnavailable };
+  }),
+);
+
 const ExcalidrawApp = () => {
+  const [isAccountsPage] = useState(openAccountsPages);
   const isCloudExportWindow =
     window.location.pathname === APP_ROUTES.excalidrawPlusExport;
   if (isCloudExportWindow) {
@@ -1209,9 +1228,15 @@ const ExcalidrawApp = () => {
   return (
     <TopErrorBoundary>
       <Provider store={appJotaiStore}>
-        <ExcalidrawAPIProvider>
-          <ExcalidrawWrapper />
-        </ExcalidrawAPIProvider>
+        {isAccountsPage ? (
+          <Suspense fallback={null}>
+            <AccountsApp />
+          </Suspense>
+        ) : (
+          <ExcalidrawAPIProvider>
+            <ExcalidrawWrapper />
+          </ExcalidrawAPIProvider>
+        )}
       </Provider>
     </TopErrorBoundary>
   );

@@ -1,0 +1,604 @@
+// The hand-drawn font of the editor, Latin only. Other scripts fall back.
+@font-face {
+  font-family: "Excalifont Title";
+  src: url("../../packages/excalidraw/fonts/Excalifont/Excalifont-Regular-a88b72a24fb54c9f94e3b5fdaa7481c9.woff2")
+    format("woff2");
+  font-display: swap;
+}
+
+.accounts {
+  --accounts-bg: #ffffff;
+  --accounts-text: #1b1b1f;
+  --accounts-muted: #5c5c66;
+  --accounts-line: #d9d8e6;
+  --accounts-hover: #f1f0ff;
+  --accounts-primary: #5b57d1;
+  --accounts-on-primary: #ffffff;
+  --accounts-danger: #b3261e;
+  --accounts-on-danger: #ffffff;
+  --accounts-folder: #e0dfff;
+
+  box-sizing: border-box;
+  height: 100%;
+  overflow-y: auto;
+  color-scheme: light;
+  background: var(--accounts-bg);
+  color: var(--accounts-text);
+  font-family: Assistant, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+
+  &--dark {
+    --accounts-bg: #121212;
+    --accounts-text: #e3e3e8;
+    --accounts-muted: #a5a5b1;
+    --accounts-line: #3a3947;
+    --accounts-hover: #232329;
+    --accounts-primary: #a8a5ff;
+    --accounts-on-primary: #121212;
+    --accounts-danger: #ffa8a5;
+    --accounts-on-danger: #261919;
+    --accounts-folder: #403e6a;
+
+    color-scheme: dark;
+  }
+}
+
+// `:where`: keeps these from winning over the classes below, and
+// `.excalidraw` has styles of its own
+.accounts :where(h1, h2, p, ul, fieldset):where(:not(.excalidraw *)) {
+  margin: 0;
+  padding: 0;
+}
+
+.accounts-dashboard,
+.accounts-message,
+.accounts-sign-in,
+.accounts-text-page,
+.accounts-modal {
+  h1,
+  h2 {
+    font-family: "Excalifont Title", Assistant, system-ui, sans-serif;
+    font-weight: 400;
+    line-height: 1.25;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  h1 {
+    font-size: 2rem;
+  }
+
+  h2 {
+    font-size: 1.375rem;
+  }
+
+  a {
+    color: var(--accounts-primary);
+    text-underline-offset: 0.2em;
+  }
+
+  a,
+  button,
+  input,
+  select {
+    &:focus-visible {
+      outline: 2px solid var(--accounts-primary);
+      outline-offset: 2px;
+    }
+  }
+}
+
+.accounts-button {
+  flex: none;
+  min-height: 2.5rem;
+  padding: 0 1rem;
+  border: 1px solid var(--accounts-line);
+  border-radius: 0.5rem;
+  background: var(--accounts-bg);
+  color: var(--accounts-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--accounts-hover);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  &--primary,
+  &--primary:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--accounts-primary);
+    color: var(--accounts-on-primary);
+  }
+
+  &--danger,
+  &--danger:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--accounts-danger);
+    color: var(--accounts-on-danger);
+  }
+
+  &--primary:hover:not(:disabled),
+  &--danger:hover:not(:disabled) {
+    filter: brightness(0.92);
+  }
+}
+
+.accounts-icon-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--accounts-muted);
+  cursor: pointer;
+
+  &:hover,
+  &[aria-expanded="true"] {
+    background: var(--accounts-hover);
+    color: var(--accounts-text);
+  }
+
+  svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+}
+
+.accounts-label {
+  display: block;
+  padding: 0;
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+.accounts-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--accounts-line);
+  border-radius: 0.5rem;
+  background: var(--accounts-bg);
+  color: var(--accounts-text);
+  // below 16px, iOS zooms in on focus
+  font: inherit;
+}
+
+.accounts-hint {
+  color: var(--accounts-muted);
+}
+
+.accounts-error {
+  color: var(--accounts-danger);
+}
+
+.accounts-message,
+.accounts-sign-in {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1rem;
+  width: min(100%, 28rem);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 2rem 1.25rem;
+}
+
+.accounts-sign-in__google {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3rem;
+  margin-top: 0.5rem;
+}
+
+.accounts-text-page {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+
+  h1 {
+    margin: 1rem 0 0;
+  }
+
+  h2 {
+    margin: 2rem 0 0.5rem;
+  }
+
+  ul {
+    padding-inline-start: 1.25rem;
+  }
+}
+
+.accounts-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem 1.25rem;
+
+  nav {
+    display: flex;
+    gap: 0.25rem;
+    margin-inline-end: auto;
+  }
+
+  nav a {
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.5rem;
+    color: var(--accounts-text);
+    text-decoration: none;
+
+    &:hover {
+      background: var(--accounts-hover);
+    }
+
+    &[aria-current] {
+      background: var(--accounts-hover);
+      font-weight: 600;
+    }
+  }
+
+  &__user {
+    overflow: hidden;
+    color: var(--accounts-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.accounts-content {
+  box-sizing: border-box;
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+
+.accounts-path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+
+  a {
+    overflow-wrap: anywhere;
+  }
+
+  a::after {
+    content: "/" / "";
+    display: inline-block;
+    margin-inline-start: 0.5rem;
+    color: var(--accounts-muted);
+  }
+}
+
+.accounts-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+
+  h1 {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+}
+
+.accounts-items {
+  list-style: none;
+}
+
+.accounts-item {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--accounts-line);
+
+  .accounts-item__link {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 0.625rem 0.5rem;
+    border-radius: 0.5rem;
+    color: var(--accounts-text);
+    text-decoration: none;
+
+    &:hover {
+      background: var(--accounts-hover);
+    }
+  }
+
+  &__icon {
+    flex: none;
+    width: 2rem;
+    height: 1.75rem;
+
+    svg {
+      display: block;
+      fill: none;
+      stroke: var(--accounts-text);
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  }
+
+  &__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__detail {
+    flex: none;
+    color: var(--accounts-muted);
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+
+    strong {
+      color: var(--accounts-danger);
+    }
+  }
+}
+
+.accounts-item__link[href*="folder="] svg {
+  fill: var(--accounts-folder);
+}
+
+.accounts-empty {
+  padding: 2rem 0;
+  color: var(--accounts-muted);
+
+  p {
+    margin-bottom: 1rem;
+  }
+}
+
+.accounts-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--accounts-hover);
+
+  p {
+    flex: 1 1 14rem;
+  }
+}
+
+.accounts-item__menu {
+  position: relative;
+}
+
+.accounts-menu {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 100%;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  width: 10rem;
+  padding: 0.375rem;
+  border: 1px solid var(--accounts-line);
+  border-radius: 0.5rem;
+  background: var(--accounts-bg);
+  box-shadow: 0 0.25rem 1rem rgb(27 27 31 / 16%);
+
+  button {
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--accounts-hover);
+    }
+
+    &.accounts-menu__danger {
+      color: var(--accounts-danger);
+    }
+  }
+}
+
+.accounts-modal {
+  box-sizing: border-box;
+  width: min(28rem, calc(100% - 2rem));
+  padding: 1.5rem;
+  border: 1px solid var(--accounts-line);
+  border-radius: 0.75rem;
+  background: var(--accounts-bg);
+  color: var(--accounts-text);
+
+  &::backdrop {
+    background: rgb(18 18 18 / 45%);
+  }
+
+  h2 {
+    margin-bottom: 1rem;
+  }
+
+  .accounts-error {
+    margin-top: 0.75rem;
+  }
+
+  &__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+  }
+}
+
+.accounts-settings {
+  max-width: 28rem;
+
+  &__section {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    margin-top: 2rem;
+
+    h2 {
+      margin-bottom: 0.5rem;
+    }
+
+    p {
+      margin-bottom: 1rem;
+      overflow-wrap: anywhere;
+    }
+
+    > .accounts-button {
+      align-self: flex-start;
+    }
+  }
+
+  &__row {
+    display: flex;
+    gap: 0.75rem;
+  }
+
+  &__section > &__sign-out {
+    margin-top: 1rem;
+  }
+
+  &__themes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin-bottom: 1rem;
+    border: 0;
+
+    label {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      min-height: 2rem;
+    }
+
+    input {
+      width: 1.125rem;
+      height: 1.125rem;
+      margin: 0;
+      accent-color: var(--accounts-primary);
+    }
+  }
+}
+
+.accounts-editor {
+  position: relative;
+  height: 100%;
+
+  &__button {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    height: var(--lg-button-size, 2.25rem);
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: var(--border-radius-lg, 0.5rem);
+    background: var(--island-bg-color);
+    box-shadow: var(--shadow-island);
+    color: var(--text-primary-color);
+    font: inherit;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--button-hover-bg);
+    }
+
+    svg {
+      width: 1rem;
+      height: 1rem;
+    }
+  }
+
+  &__name {
+    display: flex;
+    justify-content: flex-end;
+    max-width: 16rem;
+
+    button {
+      min-width: 0;
+    }
+
+    span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  &__status {
+    display: flex;
+    align-items: center;
+    height: var(--lg-button-size, 2.25rem);
+    padding: 0 0.25rem;
+    color: var(--text-primary-color);
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+
+  &__notices {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 5rem;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0 1rem;
+    pointer-events: none;
+
+    .accounts-notice {
+      max-width: 36rem;
+      margin: 0;
+      border: 1px solid var(--accounts-line);
+      pointer-events: auto;
+    }
+  }
+}
+
+@media (max-width: 40rem) {
+  .accounts-header {
+    padding: 0.75rem;
+
+    // signing out is in the settings as well
+    &__user,
+    &__sign-out {
+      display: none;
+    }
+  }
+
+  .accounts-title h1 {
+    flex-basis: 100%;
+  }
+
+  .accounts-content {
+    padding: 1rem 0.75rem 4rem;
+  }
+}
