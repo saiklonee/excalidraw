@@ -1,6 +1,6 @@
 # Accounts and dashboard: design
 
-Status: awaiting approval. Lines marked **(call)** are proposals, not something the owner asked for.
+Status: approved 2026-12-24. Lines marked **(call)** are proposals, not something the owner asked for.
 
 ## Intent
 
