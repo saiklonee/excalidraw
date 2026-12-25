@@ -24,9 +24,23 @@ export const PrivacyPage = () => (
 
     <h2>Who can see it</h2>
     <p>
-      Other people using this site can't open your account's drawings. They
-      aren't end-to-end encrypted though, so whoever runs this site could
-      technically read them.
+      Other people using this site can't open your account's drawings, unless
+      you share them. They aren't end-to-end encrypted though, so whoever runs
+      this site could technically read them.
+    </p>
+
+    <h2>Shared drawings</h2>
+    <p>
+      Anyone who has the link of a drawing you share can open it, with its name
+      and images, and change it if you allow that. They don't need an account.
+      They don't see your other drawings. You can turn sharing off at any time,
+      but not take back what they've already seen or copied.
+    </p>
+    <p>
+      While a shared drawing is open, others who have it open see your display
+      name, or the name you typed, and your pointer. Changes go through a
+      Firebase database in Singapore, and are removed from it once they're saved
+      with the drawing.
     </p>
 
     <h2>AI apps</h2>
@@ -45,8 +59,8 @@ export const PrivacyPage = () => (
 
     <h2>Other services</h2>
     <p>
-      Live collaboration, shareable links, AI features and the library browser
-      send what you use them for to servers run by the Excalidraw project.
+      Shareable links from “Export”, AI features and the library browser send
+      what you use them for to servers run by the Excalidraw project.
     </p>
 
     {CONTACT_EMAIL && (

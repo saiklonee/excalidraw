@@ -8,13 +8,14 @@ import type { Theme } from "@excalidraw/element/types";
 import { useAppLangCode } from "../app-language/language-state";
 
 import { AppConnections } from "./AppConnections";
-import { setSignedInHint } from "./config";
+import { isSharingEnabled, setSignedInHint } from "./config";
 import {
   confirmWithGoogle,
   deleteAuthUser,
   getAuthErrorMessage,
   isPopupClosed,
 } from "./firebaseAccounts";
+import { removeAllLive } from "./live/connect";
 import { ErrorText, getActionErrorMessage, Modal, useAction } from "./ui";
 
 import type { Drafts } from "./drafts";
@@ -54,6 +55,10 @@ export const Settings = ({
   const deleteAccount = async () => {
     // before anything is deleted: without it Firebase would refuse at the end
     await confirmWithGoogle(user);
+    if (isSharingEnabled) {
+      // no reason not to delete the rest
+      await removeAllLive(user.uid).catch(console.error);
+    }
     await store.deleteEverything();
     await drafts.clear();
     await deleteAuthUser(user);

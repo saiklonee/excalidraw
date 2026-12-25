@@ -6,6 +6,9 @@
  *     users/{uid}/drawings/{id}           name, revision, …
  *     users/{uid}/drawings/{id}/chunks/n  the drawing itself
  *     users/{uid}/drawings/{id}/backup/n  how it was before an AI app changed it
+ *     users/{uid}/drawings/{id}/beforeSharing/n
+ *                                         how it was before others could edit it
+ *     users/{uid}/drawings/{id}/images    of a shared drawing, like those below
  *     users/{uid}/images/{id}             type
  *     users/{uid}/images/{id}/chunks/n    the image itself
  *     users/{uid}/connections/{id}        an AI app that has access
@@ -45,13 +48,16 @@ import type {
   Transaction,
 } from "firebase/firestore";
 
-import type { Connection, Drawing, Folder, ParentId } from "./types";
+import type { Connection, Drawing, Folder, ParentId, Share } from "./types";
+
+type ChunksName = "chunks" | "backup" | "beforeSharing";
 
 const MAX_SCENE_CHUNKS = 6;
 const MAX_IMAGE_CHUNKS = 5;
 const MAX_WRITES_PER_TRANSACTION = 400;
 /** both versions go in one request, which can't be over 10 MB (as base64) */
 const MAX_BYTES_WITH_BACKUP = 7_000_000;
+const MAX_IMAGE_COPIES_AT_ONCE = 5;
 const LAST_USED_PRECISION_MS = 60 * 60 * 1000;
 /** an image may be uploaded a while before the drawing that uses it is saved */
 const UNUSED_IMAGE_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -114,8 +120,16 @@ const toDrawing = (snapshot: DocumentSnapshot): Drawing => {
     revision: data.revision,
     updatedAt: toMillis(data.updatedAt),
     imageIds: data.imageIds,
+    saveId: data.saveId,
+    share: data.share ?? null,
     backup: data.backup
       ? { ...data.backup, createdAt: toMillis(data.backup.createdAt) }
+      : null,
+    beforeSharing: data.beforeSharing
+      ? {
+          ...data.beforeSharing,
+          createdAt: toMillis(data.beforeSharing.createdAt),
+        }
       : null,
   };
 };
@@ -131,9 +145,10 @@ const toConnection = (snapshot: DocumentSnapshot): Connection => {
   };
 };
 
-const getAllImageIds = ({ imageIds, backup }: Drawing) => [
+const getAllImageIds = ({ imageIds, backup, beforeSharing }: Drawing) => [
   ...imageIds,
   ...(backup?.imageIds ?? []),
+  ...(beforeSharing?.imageIds ?? []),
 ];
 
 const dataURLToBytes = (dataURL: DataURL) =>
@@ -171,7 +186,7 @@ export const createStore = (db: Firestore, uid: string) => {
   const chunkRef = (
     parent: DocumentReference,
     index: number,
-    name: "chunks" | "backup" = "chunks",
+    name: ChunksName = "chunks",
   ) => doc(parent, name, String(index));
 
   const setChunks = (
@@ -179,7 +194,7 @@ export const createStore = (db: Firestore, uid: string) => {
     parent: DocumentReference,
     chunks: readonly Uint8Array[],
     revision: number,
-    name?: "chunks" | "backup",
+    name?: ChunksName,
   ) => {
     chunks.forEach((chunk, index) => {
       transaction.set(chunkRef(parent, index, name), {
@@ -189,9 +204,17 @@ export const createStore = (db: Firestore, uid: string) => {
     });
   };
 
-  const getDrawingRefs = ({ id, backup }: Drawing) => {
+  const getDrawingRefs = async ({ id, backup, beforeSharing }: Drawing) => {
     const ref = doc(drawingsRef, id);
+    // there also once it isn't shared anymore
+    const images = await getDocsFromServer(collection(ref, "images"));
     return [
+      ...images.docs.flatMap((image) =>
+        getImageRefs(image.ref, image.data().chunkCount),
+      ),
+      ...Array.from({ length: beforeSharing?.chunkCount ?? 0 }, (_, index) =>
+        chunkRef(ref, index, "beforeSharing"),
+      ),
       ...Array.from({ length: backup?.chunkCount ?? 0 }, (_, index) =>
         chunkRef(ref, index, "backup"),
       ),
@@ -202,12 +225,21 @@ export const createStore = (db: Firestore, uid: string) => {
     ];
   };
 
-  const getImageRefs = (id: string, chunkCount: number) => {
-    const ref = doc(imagesRef, id);
-    return [
-      ...Array.from({ length: chunkCount }, (_, index) => chunkRef(ref, index)),
-      ref,
-    ];
+  const getImageRefs = (ref: DocumentReference, chunkCount: number) => [
+    ...Array.from({ length: chunkCount }, (_, index) => chunkRef(ref, index)),
+    ref,
+  ];
+
+  /** Without `drawingId` it's the account's own images. */
+  const imageRef = (id: string, drawingId?: string) =>
+    drawingId ? doc(drawingsRef, drawingId, "images", id) : doc(imagesRef, id);
+
+  const getDrawing = async (id: string) => {
+    const snapshot = await getDocFromServer(doc(drawingsRef, id));
+    if (!snapshot.exists()) {
+      throw new DrawingMissingError();
+    }
+    return toDrawing(snapshot);
   };
 
   const watch = <T>(
@@ -233,7 +265,7 @@ export const createStore = (db: Firestore, uid: string) => {
 
   const readChunks = async (
     parent: DocumentReference,
-    name: "chunks" | "backup" = "chunks",
+    name: ChunksName = "chunks",
   ) => {
     const snapshot = await getDocsFromServer(collection(parent, name));
     return snapshot.docs
@@ -246,6 +278,119 @@ export const createStore = (db: Firestore, uid: string) => {
         };
       })
       .sort((a, b) => a.index - b.index);
+  };
+
+  const getChunksInTransaction = (
+    transaction: Transaction,
+    parent: DocumentReference,
+    count: number,
+  ) =>
+    Promise.all(
+      Array.from({ length: count }, async (_, index) => {
+        const chunk = await transaction.get(chunkRef(parent, index));
+        return (chunk.data()!.data as Bytes).toUint8Array();
+      }),
+    );
+
+  const loadKeptVersion = async (
+    id: string,
+    revision: number,
+    name: "backup" | "beforeSharing",
+  ): Promise<string> => {
+    const chunks = await readChunks(doc(drawingsRef, id), name);
+    if (!chunks.length || chunks.some((chunk) => chunk.revision !== revision)) {
+      throw new Error("The earlier version isn't there anymore");
+    }
+    return unpackScene(chunks.map((chunk) => chunk.bytes));
+  };
+
+  const loadImageFrom = async (
+    ref: DocumentReference,
+    id: FileId,
+  ): Promise<BinaryFileData | null> => {
+    const [snapshot, chunks] = await Promise.all([
+      getDocFromServer(ref),
+      readChunks(ref),
+    ]);
+    const data = snapshot.data();
+    if (!data || chunks.length !== data.chunkCount) {
+      return null;
+    }
+    return {
+      id,
+      mimeType: data.mimeType,
+      dataURL: bytesToDataURL(
+        joinBytes(chunks.map((chunk) => chunk.bytes)),
+        data.mimeType,
+      ),
+      created: toMillis(data.createdAt),
+      lastRetrieved: Date.now(),
+    };
+  };
+
+  const saveImage = async (image: BinaryFileData, drawingId?: string) => {
+    const ref = imageRef(image.id, drawingId);
+    const chunks = splitBytes(dataURLToBytes(image.dataURL));
+    if (chunks.length > MAX_IMAGE_CHUNKS) {
+      throw new ImageTooLargeError();
+    }
+    // Others may only add to a shared drawing's images, so what an upload cut
+    // short left behind stays. It's the same, as the id is made of the data.
+    const [isListed, savedIndices] = drawingId
+      ? await Promise.all([
+          getDocFromServer(ref).then((snapshot) => snapshot.exists()),
+          readChunks(ref).then(
+            (saved) => new Set(saved.map(({ index }) => index)),
+          ),
+        ])
+      : [false, new Set<number>()];
+    // In parts, as the whole could be too large for one request. First what
+    // lists them, so that an upload cut short can still be cleaned up. Until
+    // all of them are there, `loadImage` treats the image as missing.
+    if (!isListed) {
+      await write((transaction) => {
+        transaction.set(ref, {
+          mimeType: image.mimeType,
+          chunkCount: chunks.length,
+          createdAt: serverTimestamp(),
+        });
+      });
+    }
+    for (const [index, chunk] of chunks.entries()) {
+      if (!savedIndices.has(index)) {
+        await write((transaction) => {
+          transaction.set(chunkRef(ref, index), {
+            data: Bytes.fromUint8Array(chunk),
+            revision: 1,
+          });
+        });
+      }
+    }
+  };
+
+  /** So that others can load them. Those that are missing stay missing. */
+  const copyImagesToDrawing = async (
+    drawingId: string,
+    ids: readonly string[],
+  ) => {
+    const images = await getDocsFromServer(
+      collection(doc(drawingsRef, drawingId), "images"),
+    );
+    const copiedIds = new Set(images.docs.map((image) => image.id));
+    const missingIds = ids.filter((id) => !copiedIds.has(id));
+    const copyNext = async (): Promise<void> => {
+      const id = missingIds.shift() as FileId | undefined;
+      if (id) {
+        const image = await loadImageFrom(imageRef(id), id);
+        if (image) {
+          await saveImage(image, drawingId);
+        }
+        await copyNext();
+      }
+    };
+    await Promise.all(
+      Array.from({ length: MAX_IMAGE_COPIES_AT_ONCE }, copyNext),
+    );
   };
 
   return {
@@ -371,7 +516,7 @@ export const createStore = (db: Firestore, uid: string) => {
       const deleted = drawings.filter(isDeleted);
 
       await deleteRefs([
-        ...deleted.flatMap(getDrawingRefs),
+        ...(await Promise.all(deleted.map(getDrawingRefs))).flat(),
         ...[...folderIds].map((id) => doc(foldersRef, id)),
       ]);
 
@@ -394,7 +539,7 @@ export const createStore = (db: Firestore, uid: string) => {
                 Date.now() - toMillis(image.data().createdAt) >
                   UNUSED_IMAGE_GRACE_MS),
           )
-          .flatMap((image) => getImageRefs(image.id, image.data().chunkCount)),
+          .flatMap((image) => getImageRefs(image.ref, image.data().chunkCount)),
       );
     },
 
@@ -480,12 +625,7 @@ export const createStore = (db: Firestore, uid: string) => {
         const isBackedUp = data.backup?.appRevision === data.revision;
         const backupChunks = isBackedUp
           ? []
-          : await Promise.all(
-              Array.from({ length: data.chunkCount }, async (_, index) => {
-                const chunk = await transaction.get(chunkRef(ref, index));
-                return (chunk.data()!.data as Bytes).toUint8Array();
-              }),
-            );
+          : await getChunksInTransaction(transaction, ref, data.chunkCount);
         const bytes = [...chunks, ...backupChunks].reduce(
           (total, chunk) => total + chunk.length,
           0,
@@ -530,15 +670,58 @@ export const createStore = (db: Firestore, uid: string) => {
     },
 
     /** The version from before AI apps changed it. */
-    async loadBackup(id: string, revision: number): Promise<string> {
-      const chunks = await readChunks(doc(drawingsRef, id), "backup");
-      if (
-        !chunks.length ||
-        chunks.some((chunk) => chunk.revision !== revision)
-      ) {
-        throw new Error("The earlier version isn't there anymore");
+    loadBackup: (id: string, revision: number) =>
+      loadKeptVersion(id, revision, "backup"),
+
+    /** The version from before others could edit it. */
+    loadBeforeSharing: (id: string, revision: number) =>
+      loadKeptVersion(id, revision, "beforeSharing"),
+
+    /** Without the drawing itself. */
+    loadDrawing: getDrawing,
+
+    /**
+     * Sets what others who have the link can do. Turning on editing keeps the
+     * version from before it.
+     */
+    async setShare(id: string, share: Share | null): Promise<void> {
+      if (share) {
+        await copyImagesToDrawing(id, (await getDrawing(id)).imageIds);
       }
-      return unpackScene(chunks.map((chunk) => chunk.bytes));
+      const ref = doc(drawingsRef, id);
+      await runTransaction(db, async (transaction) => {
+        const data = (await transaction.get(ref)).data();
+        if (!data) {
+          throw new DrawingMissingError();
+        }
+        if (share !== "edit" || data.share === "edit") {
+          transaction.update(ref, { share: share ?? deleteField() });
+          return;
+        }
+        const chunks = await getChunksInTransaction(
+          transaction,
+          ref,
+          data.chunkCount,
+        );
+        transaction.update(ref, {
+          share,
+          beforeSharing: {
+            revision: data.revision,
+            chunkCount: data.chunkCount,
+            imageIds: data.imageIds,
+            createdAt: serverTimestamp(),
+          },
+        });
+        setChunks(transaction, ref, chunks, data.revision, "beforeSharing");
+        const previousCount = data.beforeSharing?.chunkCount ?? 0;
+        for (let index = data.chunkCount; index < previousCount; index++) {
+          transaction.delete(chunkRef(ref, index, "beforeSharing"));
+        }
+      });
+      if (share) {
+        // it may have been saved meanwhile, e.g. in another tab
+        await copyImagesToDrawing(id, (await getDrawing(id)).imageIds);
+      }
     },
 
     /** Forgets that version, unless it's been replaced by a newer one. */
@@ -625,53 +808,20 @@ export const createStore = (db: Firestore, uid: string) => {
         transaction.delete(doc(connectionsRef, id));
       }),
 
-    async saveImage(image: BinaryFileData) {
-      const ref = doc(imagesRef, image.id);
-      const chunks = splitBytes(dataURLToBytes(image.dataURL));
-      if (chunks.length > MAX_IMAGE_CHUNKS) {
-        throw new ImageTooLargeError();
-      }
-      // In parts, as the whole could be too large for one request. First what
-      // lists them, so that an upload cut short can still be cleaned up. Until
-      // all of them are there, `loadImage` treats the image as missing.
-      await write((transaction) => {
-        transaction.set(ref, {
-          mimeType: image.mimeType,
-          chunkCount: chunks.length,
-          createdAt: serverTimestamp(),
-        });
-      });
-      for (const [index, chunk] of chunks.entries()) {
-        await write((transaction) => {
-          transaction.set(chunkRef(ref, index), {
-            data: Bytes.fromUint8Array(chunk),
-            revision: 1,
-          });
-        });
-      }
-    },
+    /** Of a shared drawing if `drawingId` is given, else of the account. */
+    saveImage,
 
-    async loadImage(id: FileId): Promise<BinaryFileData | null> {
-      const ref = doc(imagesRef, id);
-      const [snapshot, chunks] = await Promise.all([
-        getDocFromServer(ref),
-        readChunks(ref),
-      ]);
-      const data = snapshot.data();
-      if (!data || chunks.length !== data.chunkCount) {
-        return null;
-      }
-      return {
-        id,
-        mimeType: data.mimeType,
-        dataURL: bytesToDataURL(
-          joinBytes(chunks.map((chunk) => chunk.bytes)),
-          data.mimeType,
-        ),
-        created: toMillis(data.createdAt),
-        lastRetrieved: Date.now(),
-      };
-    },
+    /**
+     * An image of the account. If it isn't there and `drawingId` is given, the
+     * one of that drawing, which is shared or was once.
+     */
+    loadImage: async (id: FileId, drawingId?: string) =>
+      (await loadImageFrom(imageRef(id), id)) ??
+      (drawingId ? loadImageFrom(imageRef(id, drawingId), id) : null),
+
+    /** For others than the owner. */
+    loadSharedImage: (id: FileId, drawingId: string) =>
+      loadImageFrom(imageRef(id, drawingId), id),
 
     async deleteEverything() {
       const [drawings, images, folders, connections] = await Promise.all([
@@ -683,9 +833,13 @@ export const createStore = (db: Firestore, uid: string) => {
       await deleteRefs([
         // first, so that no app adds anything meanwhile
         ...connections.docs.map((item) => item.ref),
-        ...drawings.docs.flatMap((item) => getDrawingRefs(toDrawing(item))),
+        ...(
+          await Promise.all(
+            drawings.docs.map((item) => getDrawingRefs(toDrawing(item))),
+          )
+        ).flat(),
         ...images.docs.flatMap((item) =>
-          getImageRefs(item.id, item.data().chunkCount),
+          getImageRefs(item.ref, item.data().chunkCount),
         ),
         ...folders.docs.map((item) => item.ref),
         userRef,

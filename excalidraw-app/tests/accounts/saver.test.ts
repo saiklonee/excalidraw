@@ -22,7 +22,9 @@ const image: BinaryFileData = {
   created: 1,
 };
 
-const setup = () => {
+type Options = ConstructorParameters<typeof SceneSaver>[0];
+
+const setup = (options: Partial<Options> = {}) => {
   const drafts = new Map<string, Draft>();
   const statuses: SaveStatus["type"][] = [];
   const state = { json: "v0", images: [] as BinaryFileData[], online: true };
@@ -34,7 +36,7 @@ const setup = () => {
     loadScene: vi.fn(
       async (): Promise<any> => ({
         json: "theirs",
-        drawing: { revision: 7 },
+        drawing: { revision: 7, imageIds: [] },
       }),
     ),
   };
@@ -61,10 +63,13 @@ const setup = () => {
       json: state.json,
       imageIds: state.images.map(({ id }) => id),
       images: state.images,
+      versions: new Map(),
+      viewBackgroundColor: "#ffffff",
     }),
     onStatus: ({ type }) => statuses.push(type),
     onCopied,
     isOnline: () => state.online,
+    ...options,
   });
   const change = (json: string) => {
     state.json = json;
@@ -269,5 +274,79 @@ describe("SceneSaver", () => {
     await wait(100_000);
     expect(drafts.get("id")?.json).toBe("v1");
     expect(savedJSON()).toEqual([]);
+  });
+
+  it("should bring the images along when a deleted drawing is put back", async () => {
+    const { change, store, state } = setup();
+    state.images = [image];
+    change("v1");
+    await wait(SAVE_DELAY);
+    store.saveScene.mockRejectedValueOnce(new DrawingMissingError());
+    change("v2");
+    await wait(SAVE_DELAY);
+    expect(store.saveImage).toHaveBeenCalledTimes(2);
+    expect(store.createDrawing).toHaveBeenCalledTimes(1);
+  });
+
+  describe("in a shared drawing", () => {
+    it("should merge what others saved, and save again", async () => {
+      const onConflict = vi.fn((_latest: any) => {
+        state.json = "merged";
+        return true;
+      });
+      const { change, store, state, savedJSON, onCopied, statuses } = setup({
+        onConflict,
+      });
+      store.saveScene.mockRejectedValueOnce(new RevisionConflictError());
+      change("mine");
+      await wait(SAVE_DELAY);
+      expect(onConflict.mock.calls[0][0].json).toBe("theirs");
+      expect(savedJSON()).toEqual(["mine", "merged"]);
+      expect(store.saveScene.mock.calls[1][1].baseRevision).toBe(7);
+      expect(onCopied).not.toHaveBeenCalled();
+      expect(statuses.at(-1)).toBe("saved");
+    });
+
+    it("should give up for now if others keep saving", async () => {
+      const { change, store, statuses } = setup({ onConflict: () => true });
+      store.saveScene.mockRejectedValue(new RevisionConflictError());
+      change("mine");
+      await wait(SAVE_DELAY);
+      expect(store.saveScene.mock.calls.length).toBeLessThan(10);
+      expect(statuses.at(-1)).toBe("error");
+    });
+
+    it("should leave saving to whose turn it is", async () => {
+      let turn: "save" | "wait" | "saved" = "wait";
+      const { change, saver, store, statuses, drafts } = setup({
+        getTurn: () => turn,
+      });
+      change("v1");
+      await wait(10_000);
+      expect(saver.hasUnsavedChanges()).toBe(true);
+      turn = "saved";
+      await wait(1_000);
+      expect(saver.hasUnsavedChanges()).toBe(false);
+      expect([statuses.at(-1), drafts.size]).toEqual(["saved", 0]);
+      expect(store.saveScene).not.toHaveBeenCalled();
+      // e.g. before sharing is turned off
+      await saver.flush({ force: true });
+      expect(store.saveScene).toHaveBeenCalledTimes(1);
+      turn = "save";
+      change("v2");
+      await wait(SAVE_DELAY);
+      expect(store.saveScene).toHaveBeenCalledTimes(2);
+    });
+
+    it("should wait a while between saves", async () => {
+      const { change, store } = setup({ getMinInterval: () => 10_000 });
+      change("v1");
+      await wait(SAVE_DELAY);
+      change("v2");
+      await wait(SAVE_DELAY);
+      expect(store.saveScene).toHaveBeenCalledTimes(1);
+      await wait(10_000 - SAVE_DELAY);
+      expect(store.saveScene).toHaveBeenCalledTimes(2);
+    });
   });
 });

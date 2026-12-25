@@ -1,0 +1,62 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "live": {
+      "$uid": {
+        // the owner can only remove all of it, when deleting the account
+        ".write": "auth != null && auth.uid === $uid && !newData.exists()",
+        "$drawingId": {
+          ".read": "(auth != null && auth.uid === $uid) || data.child('access').exists()",
+          ".write": "auth != null && auth.uid === $uid && !newData.exists()",
+          // the same as "share" in Firestore, which these rules can't read
+          "access": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.val() === 'view' || newData.val() === 'edit'"
+          },
+          "members": {
+            "$memberId": {
+              ".write": "(auth != null && auth.uid === $uid) || root.child('live/' + $uid + '/' + $drawingId + '/access').exists()",
+              ".validate": "$memberId.length <= 40 && newData.hasChildren(['name', 'canEdit', 'joinedAt'])",
+              "name": {
+                ".validate": "newData.isString() && newData.val().length <= 50"
+              },
+              "canEdit": {
+                ".validate": "newData.isBoolean() && (newData.val() === false || (auth != null && auth.uid === $uid) || root.child('live/' + $uid + '/' + $drawingId + '/access').val() === 'edit')"
+              },
+              "isOwner": {
+                ".validate": "newData.val() === true && auth != null && auth.uid === $uid"
+              },
+              "joinedAt": {
+                ".validate": "newData.isNumber() && newData.val() <= now"
+              },
+              "$other": { ".validate": false }
+            }
+          },
+          "pointers": {
+            "$memberId": {
+              ".write": "(auth != null && auth.uid === $uid) || root.child('live/' + $uid + '/' + $drawingId + '/access').val() === 'edit'",
+              ".validate": "$memberId.length <= 40 && newData.isString() && newData.val().length <= 5000"
+            }
+          },
+          // what isn't in the saved drawing yet
+          "elements": {
+            "$key": {
+              ".write": "(auth != null && auth.uid === $uid) || root.child('live/' + $uid + '/' + $drawingId + '/access').val() === 'edit'",
+              // an older version doesn't replace a newer one: of two with the
+              // same number, the one with the lower nonce stays, as in the editor
+              ".validate": "$key.length <= 300 && newData.hasChildren(['version', 'nonce', 'json']) && (!data.exists() || newData.child('version').val() > data.child('version').val() || (newData.child('version').val() === data.child('version').val() && newData.child('nonce').val() <= data.child('nonce').val()))",
+              "version": { ".validate": "newData.isNumber()" },
+              "nonce": { ".validate": "newData.isNumber()" },
+              "json": {
+                ".validate": "newData.isString() && newData.val().length <= 1000000"
+              },
+              "$other": { ".validate": false }
+            }
+          },
+          "$other": { ".validate": false }
+        }
+      }
+    }
+  }
+}

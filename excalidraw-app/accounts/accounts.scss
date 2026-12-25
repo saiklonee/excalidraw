@@ -504,6 +504,41 @@
   }
 }
 
+.accounts-share {
+  &__choices {
+    display: flex;
+    flex-direction: column;
+    border: 0;
+
+    label {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      min-height: 2.5rem;
+      cursor: pointer;
+    }
+
+    input {
+      width: 1.125rem;
+      height: 1.125rem;
+      margin: 0;
+      accent-color: var(--accounts-primary);
+    }
+  }
+
+  &__link {
+    margin-top: 1rem;
+
+    .accounts-hint {
+      margin-top: 0.5rem;
+    }
+  }
+
+  &__go-back {
+    margin-inline-end: auto;
+  }
+}
+
 .accounts-settings {
   max-width: 28rem;
 
@@ -618,6 +653,16 @@
     span {
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+  }
+
+  &__button#{&}__share {
+    background: var(--color-primary);
+    color: var(--color-surface-lowest);
+    font-weight: 600;
+
+    &:hover {
+      background: var(--color-primary-darker);
     }
   }
 

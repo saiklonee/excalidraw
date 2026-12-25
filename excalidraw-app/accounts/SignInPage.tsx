@@ -29,14 +29,24 @@ const GoogleIcon = () => (
   </svg>
 );
 
-export const SignInPage = () => {
+export const SignInPage = ({
+  isSharing,
+}: {
+  /** they want to share the drawing on the whiteboard */
+  isSharing: boolean;
+}) => {
   const { isBusy, error, run } = useAction();
   return (
     <main className="accounts-sign-in">
-      <h1>Sign in to keep your drawings</h1>
+      <h1>
+        {isSharing
+          ? "Sign in to share your drawing"
+          : "Sign in to keep your drawings"}
+      </h1>
       <p>
-        Your drawings are saved to your account, sorted into folders, and there
-        on every device you use.
+        {isSharing
+          ? "It's saved to your account first. Those you share it with don't need one."
+          : "Your drawings are saved to your account, sorted into folders, and there on every device you use."}
       </p>
       <button
         type="button"
@@ -54,8 +64,8 @@ export const SignInPage = () => {
       <ErrorText>{error}</ErrorText>
       <a href={WHITEBOARD_URL}>Draw without an account</a>
       <p className="accounts-hint">
-        Only you can open your drawings here, but they aren't end-to-end
-        encrypted. See what's stored in the{" "}
+        Only you can open your drawings here, unless you share them. They aren't
+        end-to-end encrypted, though. See what's stored in the{" "}
         <PageLink href={APP_ROUTES.privacy}>privacy notes</PageLink>.
       </p>
     </main>

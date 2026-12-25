@@ -1,7 +1,9 @@
 rules_version = '2';
 
-// These rules are all that keeps one account's drawings away from another's:
+// These rules are all that keeps one account's drawings away from others:
 // what the site's server does for AI apps, it does as the account's owner.
+// Only a drawing with "share" opens for whoever has its link. The ids in the
+// link can't be guessed, and nobody but the owner can list them.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isName(value) {
@@ -29,6 +31,14 @@ service cloud.firestore {
           && data.data is bytes
           && data.data.size() <= 900000
           && data.revision is int;
+      }
+
+      function isImage() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['mimeType', 'chunkCount', 'createdAt'])
+          && data.mimeType is string && data.mimeType.size() <= 100
+          && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 5
+          && data.createdAt == request.time;
       }
 
       allow read, delete: if isOwner();
@@ -59,10 +69,32 @@ service cloud.firestore {
             && backup.createdAt is timestamp;
         }
 
+        // how it was before others could edit it
+        function isBeforeSharing(kept) {
+          return kept.keys().hasOnly(['revision', 'chunkCount', 'imageIds', 'createdAt'])
+            && kept.revision is int
+            && kept.chunkCount is int && kept.chunkCount >= 1 && kept.chunkCount <= 6
+            && kept.imageIds is list && kept.imageIds.size() <= 2000
+            && kept.createdAt is timestamp;
+        }
+
+        // for what's below the drawing
+        function getShare() {
+          return get(/databases/$(database)/documents/users/$(uid)/drawings/$(drawingId)).data.share;
+        }
+        function canView() {
+          return isOwner() || getShare() in ['view', 'edit'];
+        }
+        function canEdit() {
+          return isOwner() || getShare() == 'edit';
+        }
+
         function isDrawing() {
           let data = request.resource.data;
-          return data.keys().hasOnly(['name', 'parentId', 'revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt', 'backup'])
+          return data.keys().hasOnly(['name', 'parentId', 'revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt', 'backup', 'share', 'beforeSharing'])
             && (!('backup' in data) || isBackup(data.backup))
+            && (!('share' in data) || data.share in ['view', 'edit'])
+            && (!('beforeSharing' in data) || isBeforeSharing(data.beforeSharing))
             && isName(data.name)
             && isParentId(data.parentId)
             && data.revision is int
@@ -72,22 +104,49 @@ service cloud.firestore {
             && isWriteTime();
         }
 
-        allow read, delete: if isOwner();
+        allow get: if isOwner() || resource.data.share in ['view', 'edit'];
+        allow list, delete: if isOwner();
         allow create: if isOwner() && isDrawing() && request.resource.data.revision == 1;
         // a save has to build on the latest revision
         allow update: if isOwner() && isDrawing()
           && (request.resource.data.revision == resource.data.revision + 1
             || !request.resource.data.diff(resource.data).affectedKeys()
               .hasAny(['revision', 'saveId', 'chunkCount', 'imageIds']));
+        // others can only save the drawing itself
+        allow update: if resource.data.share == 'edit' && isDrawing()
+          && request.resource.data.revision == resource.data.revision + 1
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt']);
 
         match /chunks/{index} {
-          allow read, delete: if isOwner();
-          allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
+          allow read: if canView();
+          allow delete: if canEdit();
+          allow create, update: if canEdit() && index.matches('[0-5]') && isChunk();
         }
 
         match /backup/{index} {
           allow read, delete: if isOwner();
           allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
+        }
+
+        match /beforeSharing/{index} {
+          allow read, delete: if isOwner();
+          allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
+        }
+
+        // The images of a shared drawing, as those below are the whole
+        // account's. Others can add to them, but not change them.
+        match /images/{imageId} {
+          allow read: if canView();
+          allow update, delete: if isOwner();
+          allow create: if canEdit() && isImage();
+
+          match /chunks/{index} {
+            allow read: if canView();
+            allow update, delete: if isOwner();
+            allow create: if canEdit() && index.matches('[0-4]') && isChunk();
+          }
         }
       }
 
@@ -105,14 +164,7 @@ service cloud.firestore {
 
       match /images/{imageId} {
         allow read, delete: if isOwner();
-        allow create, update: if isOwner()
-          && request.resource.data.keys().hasOnly(['mimeType', 'chunkCount', 'createdAt'])
-          && request.resource.data.mimeType is string
-          && request.resource.data.mimeType.size() <= 100
-          && request.resource.data.chunkCount is int
-          && request.resource.data.chunkCount >= 1
-          && request.resource.data.chunkCount <= 5
-          && request.resource.data.createdAt == request.time;
+        allow create, update: if isOwner() && isImage();
 
         match /chunks/{index} {
           allow read, delete: if isOwner();

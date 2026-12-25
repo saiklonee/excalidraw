@@ -2,24 +2,19 @@
  * Runs against the Firestore emulator, with the real security rules. Skipped
  * without it: see firebase-accounts/README.md.
  */
-import { initializeApp } from "firebase/app";
 import {
-  setLogLevel,
   Bytes,
   collection,
-  connectFirestoreEmulator,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
-  getFirestore,
   serverTimestamp,
   setDoc,
   updateDoc,
 } from "firebase/firestore";
 
 import type { FileId } from "@excalidraw/element/types";
-import type { BinaryFileData, DataURL } from "@excalidraw/excalidraw/types";
 
 import {
   createStore,
@@ -28,38 +23,14 @@ import {
   RevisionConflictError,
 } from "../../accounts/store";
 
+import {
+  connectFirestore as connect,
+  createImage as image,
+  FIRESTORE_EMULATOR,
+  newUid,
+} from "./emulator";
+
 import type { Drawing, Folder } from "../../accounts/types";
-
-// refused writes are what we test, no need to log them
-setLogLevel("silent");
-
-const EMULATOR = process.env.FIRESTORE_EMULATOR_HOST;
-
-let appCount = 0;
-const connect = (uid: string | null) => {
-  const db = getFirestore(
-    initializeApp({ projectId: "demo-excalidraw" }, `test-${appCount++}`),
-  );
-  const [host, port] = EMULATOR!.split(":");
-  connectFirestoreEmulator(
-    db,
-    host,
-    Number(port),
-    uid ? { mockUserToken: { sub: uid } } : {},
-  );
-  return db;
-};
-
-const newUid = () => `user-${Math.random().toString(36).slice(2)}`;
-
-const image = (id: string, bytes = 10): BinaryFileData => ({
-  id: id as FileId,
-  mimeType: "image/png",
-  dataURL: `data:image/png;base64,${Buffer.alloc(bytes, id).toString(
-    "base64",
-  )}` as DataURL,
-  created: 1,
-});
 
 const first = <T>(
   watch: (onItems: (items: T[]) => void, onError: (e: Error) => void) => any,
@@ -88,7 +59,7 @@ const save = (
 
 vi.setConfig({ testTimeout: 30_000 });
 
-(EMULATOR ? describe : describe.skip)("account store", () => {
+(FIRESTORE_EMULATOR ? describe : describe.skip)("account store", () => {
   const setup = () => {
     const uid = newUid();
     const db = connect(uid);

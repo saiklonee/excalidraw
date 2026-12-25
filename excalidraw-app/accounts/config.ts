@@ -18,15 +18,21 @@ const parseConfig = (value: string | undefined): Record<string, any> | null => {
   }
 };
 
-/** Firebase project for accounts. Not the one collaboration uses. */
+/** Firebase project for accounts. Not the one “Shareable link” uses. */
 export const ACCOUNTS_FIREBASE_CONFIG = parseConfig(
   import.meta.env.VITE_APP_ACCOUNTS_FIREBASE_CONFIG,
 );
 
 export const isAccountsEnabled = ACCOUNTS_FIREBASE_CONFIG !== null;
 
+/** Sharing drawings and drawing together: needs the Realtime Database. */
+export const isSharingEnabled = !!ACCOUNTS_FIREBASE_CONFIG?.databaseURL;
+
 /** `?whiteboard` opens the whiteboard at `/` even when signed in */
 export const WHITEBOARD_URL = "/?whiteboard";
+
+/** Adds the whiteboard's drawing to the account, and opens its Share dialog */
+export const SHARE_WHITEBOARD_URL = `${APP_ROUTES.edit}?whiteboard`;
 
 const SIGNED_IN_KEY = "excalidraw-accounts-signed-in";
 
@@ -79,7 +85,8 @@ export const openAccountsPages = (): boolean => {
     pathname === APP_ROUTES.dashboard ||
     pathname === APP_ROUTES.edit ||
     pathname === APP_ROUTES.privacy ||
-    pathname === APP_ROUTES.connect;
+    pathname === APP_ROUTES.connect ||
+    pathname === APP_ROUTES.shared;
   if (isAccountsRoute && !isAccountsEnabled) {
     window.history.replaceState(null, "", "/");
   }

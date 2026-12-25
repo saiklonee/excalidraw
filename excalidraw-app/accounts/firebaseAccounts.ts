@@ -21,7 +21,7 @@ import type { User } from "firebase/auth";
 export type { User };
 
 // named, as collaboration has the default app
-const app = initializeApp(ACCOUNTS_FIREBASE_CONFIG ?? {}, "accounts");
+export const app = initializeApp(ACCOUNTS_FIREBASE_CONFIG ?? {}, "accounts");
 const auth = getAuth(app);
 
 export const db = getFirestore(app);

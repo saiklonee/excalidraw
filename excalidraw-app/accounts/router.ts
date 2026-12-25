@@ -14,6 +14,16 @@ export const SETTINGS_URL = `${APP_ROUTES.dashboard}?view=settings`;
 export const getEditURL = (drawingId: string) =>
   `${APP_ROUTES.edit}?file=${encodeURIComponent(drawingId)}`;
 
+/** Opens the drawing with the Share dialog. */
+export const getShareDialogURL = (drawingId: string) =>
+  `${getEditURL(drawingId)}&share`;
+
+/** What the owner gives to others. The ids in it are what lets them in. */
+export const getSharedURL = (uid: string, drawingId: string) =>
+  `${APP_ROUTES.shared}?by=${encodeURIComponent(uid)}&file=${encodeURIComponent(
+    drawingId,
+  )}`;
+
 const NAVIGATE_EVENT = "accounts-navigate";
 
 /** Between accounts pages. The whiteboard is a separate page load. */
@@ -45,6 +55,10 @@ export const useRoute = () => {
     pathname,
     folderId: searchParams.get("folder"),
     drawingId: searchParams.get("file"),
+    ownerId: searchParams.get("by"),
+    isShareDialog: searchParams.has("share"),
+    /** the drawing on the whiteboard is to be shared */
+    isWhiteboard: searchParams.has("whiteboard"),
     isSettings: searchParams.get("view") === "settings",
   };
 };

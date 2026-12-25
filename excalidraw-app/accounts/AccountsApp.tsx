@@ -15,7 +15,9 @@ import { createDrafts } from "./drafts";
 import { EditorPage } from "./EditorPage";
 import { db, signOutUser, watchUser } from "./firebaseAccounts";
 import { PrivacyPage } from "./PrivacyPage";
-import { getDashboardURL, navigate, useRoute } from "./router";
+import { getDashboardURL, getEditURL, navigate, useRoute } from "./router";
+import { SharedPage } from "./SharedPage";
+import { ShareWhiteboardPage } from "./ShareWhiteboardPage";
 import { SignInPage } from "./SignInPage";
 import { createStore } from "./store";
 import { LoadingPage, MessagePage, PageLink } from "./ui";
@@ -23,6 +25,11 @@ import { LoadingPage, MessagePage, PageLink } from "./ui";
 import "./accounts.scss";
 
 import type { User } from "./firebaseAccounts";
+
+const Redirect = ({ href }: { href: string }) => {
+  useEffect(() => navigate(href, { replace: true }), [href]);
+  return <LoadingPage />;
+};
 
 const SignedInPages = ({
   user,
@@ -61,6 +68,12 @@ const SignedInPages = ({
     [openedIds],
   );
 
+  if (route.pathname === APP_ROUTES.shared && route.drawingId) {
+    return <Redirect href={getEditURL(route.drawingId)} />;
+  }
+  if (route.pathname === APP_ROUTES.edit && route.isWhiteboard) {
+    return <ShareWhiteboardPage store={store} />;
+  }
   if (route.pathname === APP_ROUTES.edit) {
     return route.drawingId ? (
       <EditorPage
@@ -69,6 +82,8 @@ const SignedInPages = ({
         drafts={drafts}
         initialDrawingId={route.drawingId}
         onMoved={onDrawingMoved}
+        memberName={displayName || "Owner"}
+        isShareDialogOpen={route.isShareDialog}
         theme={theme}
         editorTheme={editorTheme}
         onThemeChange={onThemeChange}
@@ -100,7 +115,7 @@ const SignedInPages = ({
 
 const AccountsApp = () => {
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
-  const { pathname } = useRoute();
+  const { pathname, ownerId, drawingId, isWhiteboard } = useRoute();
   /** `undefined` until known */
   const [user, setUser] = useState<User | null | undefined>();
 
@@ -118,8 +133,21 @@ const AccountsApp = () => {
     page = <PrivacyPage />;
   } else if (user === undefined) {
     page = <LoadingPage />;
+  } else if (pathname === APP_ROUTES.shared && user?.uid !== ownerId) {
+    page = (
+      <SharedPage
+        key={`${ownerId}/${drawingId}`}
+        ownerId={ownerId}
+        drawingId={drawingId}
+        theme={appTheme}
+        editorTheme={editorTheme}
+        onThemeChange={setAppTheme}
+      />
+    );
   } else if (user === null) {
-    page = <SignInPage />;
+    page = (
+      <SignInPage isSharing={pathname === APP_ROUTES.edit && isWhiteboard} />
+    );
   } else if (pathname === APP_ROUTES.connect) {
     page = <ConnectPage key={user.uid} user={user} onSignOut={signOutUser} />;
   } else {

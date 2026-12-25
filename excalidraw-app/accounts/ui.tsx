@@ -78,29 +78,21 @@ export const ErrorText = ({ children }: { children: string | null }) =>
     </p>
   ) : null;
 
-export const Modal = ({
+/** What dialogs have in common. */
+export const Dialog = ({
   title,
-  confirmLabel,
-  isDanger = false,
-  canConfirm = true,
-  onConfirm,
+  isBusy,
   onClose,
-  getErrorMessage,
   children,
 }: {
   title: string;
-  confirmLabel: string;
-  isDanger?: boolean;
-  canConfirm?: boolean;
-  /** the dialog closes once done, and stays open with a message if it fails */
-  onConfirm: () => Promise<unknown>;
+  /** it can't be closed meanwhile */
+  isBusy: boolean;
   onClose: () => void;
-  getErrorMessage?: (error: any) => string | null;
   children: React.ReactNode;
 }) => {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const { isBusy, error, run } = useAction();
 
   useEffect(() => {
     const dialog = ref.current;
@@ -122,6 +114,37 @@ export const Modal = ({
       // the editor has shortcuts for most keys
       onKeyDown={(event) => event.stopPropagation()}
     >
+      <h2 id={titleId}>{title}</h2>
+      {children}
+    </dialog>
+  );
+};
+
+export const Modal = ({
+  title,
+  confirmLabel,
+  cancelLabel = "Cancel",
+  isDanger = false,
+  canConfirm = true,
+  onConfirm,
+  onClose,
+  getErrorMessage,
+  children,
+}: {
+  title: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  isDanger?: boolean;
+  canConfirm?: boolean;
+  /** the dialog closes once done, and stays open with a message if it fails */
+  onConfirm: () => Promise<unknown>;
+  onClose: () => void;
+  getErrorMessage?: (error: any) => string | null;
+  children: React.ReactNode;
+}) => {
+  const { isBusy, error, run } = useAction();
+  return (
+    <Dialog title={title} isBusy={isBusy} onClose={onClose}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -133,7 +156,6 @@ export const Modal = ({
           }
         }}
       >
-        <h2 id={titleId}>{title}</h2>
         {children}
         <ErrorText>{error}</ErrorText>
         <div className="accounts-modal__actions">
@@ -143,7 +165,7 @@ export const Modal = ({
             disabled={isBusy}
             onClick={onClose}
           >
-            Cancel
+            {cancelLabel}
           </button>
           <button
             type="submit"
@@ -156,7 +178,7 @@ export const Modal = ({
           </button>
         </div>
       </form>
-    </dialog>
+    </Dialog>
   );
 };
 
@@ -165,13 +187,17 @@ export const NAME_MAX_LENGTH = 200;
 export const NameModal = ({
   title,
   confirmLabel,
+  cancelLabel,
   initialName = "",
+  maxLength = NAME_MAX_LENGTH,
   onSubmit,
   onClose,
 }: {
   title: string;
   confirmLabel: string;
+  cancelLabel?: string;
   initialName?: string;
+  maxLength?: number;
   onSubmit: (name: string) => Promise<unknown>;
   onClose: () => void;
 }) => {
@@ -181,6 +207,7 @@ export const NameModal = ({
     <Modal
       title={title}
       confirmLabel={confirmLabel}
+      cancelLabel={cancelLabel}
       canConfirm={!!name.trim()}
       onConfirm={() => onSubmit(name.trim())}
       onClose={onClose}
@@ -192,7 +219,7 @@ export const NameModal = ({
         id={id}
         className="accounts-input"
         value={name}
-        maxLength={NAME_MAX_LENGTH}
+        maxLength={maxLength}
         autoComplete="off"
         // eslint-disable-next-line jsx-a11y/no-autofocus
         autoFocus

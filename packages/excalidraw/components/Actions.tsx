@@ -1039,12 +1039,14 @@ export const ExitViewModeButton = ({
   actionManager,
 }: {
   actionManager: ActionManager;
-}) => (
-  <button
-    type="button"
-    className="disable-view-mode"
-    onClick={() => actionManager.executeAction(actionToggleViewMode)}
-  >
-    {pencilIcon}
-  </button>
-);
+}) =>
+  // not when the host app decides on the view mode
+  actionManager.isActionEnabled(actionToggleViewMode) ? (
+    <button
+      type="button"
+      className="disable-view-mode"
+      onClick={() => actionManager.executeAction(actionToggleViewMode)}
+    >
+      {pencilIcon}
+    </button>
+  ) : null;

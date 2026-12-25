@@ -8,6 +8,8 @@ import { STORAGE_KEYS } from "../app_constants";
 import { importFromLocalStorage } from "../data/localStorage";
 import { LocalData } from "../data/LocalData";
 
+import { getVersions } from "./live/merge";
+
 import type { SerializedScene } from "./saver";
 import type { AccountStore } from "./store";
 import type { ParentId, Scene } from "./types";
@@ -28,6 +30,8 @@ export const serializeScene = ({
     // with those of deleted elements, as the deletion can still be undone
     imageIds: [...new Set(images.map((element) => element.fileId))],
     images: images.flatMap(({ fileId }) => files[fileId] ?? []),
+    versions: getVersions(elements),
+    viewBackgroundColor: appState.viewBackgroundColor,
   };
 };
 

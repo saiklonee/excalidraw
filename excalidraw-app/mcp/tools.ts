@@ -283,10 +283,16 @@ export const createServer = ({
   );
 
   /** Uploads icons that a drawing doesn't have yet. */
-  const saveIcons = (images: IconImages, savedIds: readonly string[] = []) =>
+  const saveIcons = (
+    images: IconImages,
+    savedIds: readonly string[] = [],
+    sharedDrawingId?: string,
+  ) =>
     Promise.all(
       [...images.values()].flatMap(({ file }) =>
-        savedIds.includes(file.id) ? [] : [store.saveImage(file)],
+        savedIds.includes(file.id)
+          ? []
+          : [store.saveImage(file, sharedDrawingId)],
       ),
     );
 
@@ -369,7 +375,11 @@ export const createServer = ({
             { add, update, remove },
             images,
           );
-          await saveIcons(images, getImageIds(scene.elements));
+          await saveIcons(
+            images,
+            getImageIds(scene.elements),
+            drawing.share ? id : undefined,
+          );
           try {
             await store.saveSceneAsApp(id, {
               json: JSON.stringify({ ...scene, elements }),

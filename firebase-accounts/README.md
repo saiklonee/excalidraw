@@ -1,6 +1,6 @@
 # Firebase for accounts
 
-Security rules and emulator settings for accounts and saved drawings (`excalidraw-app/accounts`). Collaboration uses another Firebase project, see `firebase-project`.
+Security rules and emulator settings for accounts and saved drawings (`excalidraw-app/accounts`). “Shareable link” uses another Firebase project, see `firebase-project`.
 
 ## Setting up the project
 
@@ -10,6 +10,17 @@ Security rules and emulator settings for accounts and saved drawings (`excalidra
 4. **Firestore Database**: create a database in production mode.
 5. **Firestore Database → Rules**: paste `firestore.rules` and publish. Do this again whenever the file changes.
 6. **Project settings → Your apps**: add a web app. Set its config, as JSON on one line, as `VITE_APP_ACCOUNTS_FIREBASE_CONFIG` where the site is built. Without it, accounts are off.
+
+### Sharing and drawing together
+
+Needs the Realtime Database as well. Without it, sharing is off and the rest works.
+
+1. **Realtime Database**: create a database in locked mode. Its location can't be changed later.
+2. **Realtime Database → Rules**: paste `database.rules.json` and publish. Do this again whenever the file changes.
+3. Publish the current `firestore.rules` as well, if you haven't since sharing was added.
+4. Add the database's address to the config of step 6, as `databaseURL`.
+
+What a drawing looks like while people have it open is in `live/{owner}/{drawing}`: who's there, their pointers, and the elements that aren't in the saved drawing yet. One of those who have it open saves it to Firestore for all, and then removes those. Free of charge, 100 can be connected at once.
 
 ## AI apps
 
@@ -25,4 +36,4 @@ With the [Firebase CLI](https://firebase.google.com/docs/cli) and Java installed
 firebase emulators:exec --config firebase-accounts/firebase.json --project demo-excalidraw "pnpm vitest run excalidraw-app/tests/accounts excalidraw-app/tests/mcp"
 ```
 
-`e2e.mjs` tests the pages in a browser, see the comment at its top.
+`e2e.mjs` and `e2eSharing.mjs` test the pages in a browser, see the comment at the top of `e2e.mjs`.

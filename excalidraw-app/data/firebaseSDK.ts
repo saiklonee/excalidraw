@@ -5,11 +5,4 @@
 // keep the SDK tree-shakeable — Vite wraps dynamic imports in a preload
 // helper, which prevents Rollup from tree-shaking destructured imports.
 export { initializeApp } from "firebase/app";
-export {
-  getFirestore,
-  doc,
-  getDoc,
-  runTransaction,
-  Bytes,
-} from "firebase/firestore";
 export { getStorage, ref, uploadBytes } from "firebase/storage";

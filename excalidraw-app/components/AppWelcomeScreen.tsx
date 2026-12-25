@@ -3,12 +3,16 @@ import { useI18n } from "@excalidraw/excalidraw/i18n";
 import { WelcomeScreen } from "@excalidraw/excalidraw/index";
 import React from "react";
 
-import { hasSignedInHint, isAccountsEnabled } from "../accounts/config";
+import {
+  hasSignedInHint,
+  isAccountsEnabled,
+  isSharingEnabled,
+} from "../accounts/config";
 import { APP_ROUTES } from "../app_routes";
 
 export const AppWelcomeScreen: React.FC<{
-  onCollabDialogOpen: () => any;
-  isCollabEnabled: boolean;
+  onShareDialogOpen: () => void;
+  isShareAvailable: boolean;
 }> = React.memo((props) => {
   const { t } = useI18n();
   return (
@@ -30,9 +34,9 @@ export const AppWelcomeScreen: React.FC<{
         <WelcomeScreen.Center.Menu>
           <WelcomeScreen.Center.MenuItemLoadScene />
           <WelcomeScreen.Center.MenuItemHelp />
-          {props.isCollabEnabled && (
+          {props.isShareAvailable && isSharingEnabled && (
             <WelcomeScreen.Center.MenuItemLiveCollaborationTrigger
-              onSelect={() => props.onCollabDialogOpen()}
+              onSelect={() => props.onShareDialogOpen()}
             />
           )}
           {isAccountsEnabled && (

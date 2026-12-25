@@ -4,8 +4,9 @@ import { DotsHorizontalIcon } from "@excalidraw/excalidraw/components/icons";
 
 import type { Theme } from "@excalidraw/element/types";
 
-import { WHITEBOARD_URL } from "./config";
+import { isSharingEnabled, WHITEBOARD_URL } from "./config";
 import { signOutUser } from "./firebaseAccounts";
+import { setLiveAccess } from "./live/connect";
 import { getDashboardURL, getEditURL, navigate, SETTINGS_URL } from "./router";
 import {
   addBrowserDrawing,
@@ -390,20 +391,35 @@ export const Dashboard = ({
   const isFull = !!drawings && drawings.length >= MAX_DRAWINGS;
   const isTooDeep = getDepth(folders ?? [], parentId) >= MAX_FOLDER_DEPTH;
 
+  /** Before they're deleted, so that nobody who has one open can go on. */
+  const closeShared = async (deleted: readonly Drawing[]) => {
+    if (isSharingEnabled) {
+      await Promise.all(
+        deleted
+          .filter(({ share }) => share)
+          .map(({ id }) =>
+            // no reason not to delete the drawing: it's all that others load
+            setLiveAccess(store.uid, id, null).catch(console.error),
+          ),
+      );
+    }
+  };
+
   const deleteItem = async ({ type, item }: Item) => {
     if (type === "drawing") {
+      await closeShared((drawings ?? []).filter(({ id }) => id === item.id));
       await store.deleteItems({ drawingId: item.id });
       await drafts.delete(item.id);
       return;
     }
     const folderIds = getDescendantFolderIds(folders ?? [], item.id);
     folderIds.add(item.id);
-    await store.deleteItems({ folderIds });
-    await Promise.all(
-      (drawings ?? [])
-        .filter(({ parentId }) => parentId && folderIds.has(parentId))
-        .map(({ id }) => drafts.delete(id)),
+    const deleted = (drawings ?? []).filter(
+      ({ parentId }) => parentId && folderIds.has(parentId),
     );
+    await closeShared(deleted);
+    await store.deleteItems({ folderIds });
+    await Promise.all(deleted.map(({ id }) => drafts.delete(id)));
   };
 
   const closeModal = () => setModal(null);
@@ -565,9 +581,12 @@ export const Dashboard = ({
             unsavedIds.includes(drawing.id) ? (
               <strong>Not saved yet</strong>
             ) : (
-              <time dateTime={new Date(drawing.updatedAt).toISOString()}>
-                {formatTime(drawing.updatedAt)}
-              </time>
+              <>
+                {drawing.share && "Shared · "}
+                <time dateTime={new Date(drawing.updatedAt).toISOString()}>
+                  {formatTime(drawing.updatedAt)}
+                </time>
+              </>
             ),
           ),
         )}

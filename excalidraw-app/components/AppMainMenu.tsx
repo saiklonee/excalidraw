@@ -6,7 +6,11 @@ import { isDevEnv } from "@excalidraw/common";
 
 import type { Theme } from "@excalidraw/element/types";
 
-import { hasSignedInHint, isAccountsEnabled } from "../accounts/config";
+import {
+  hasSignedInHint,
+  isAccountsEnabled,
+  isSharingEnabled,
+} from "../accounts/config";
 import { APP_ROUTES } from "../app_routes";
 import { LanguageList } from "../app-language/LanguageList";
 import { iconsIcon } from "../icons/IconPanel";
@@ -15,9 +19,8 @@ import { saveDebugState } from "./DebugCanvas";
 
 export const AppMainMenu: React.FC<{
   onIconsOpen: () => void;
-  onCollabDialogOpen: () => any;
-  isCollaborating: boolean;
-  isCollabEnabled: boolean;
+  onShareDialogOpen: () => void;
+  isShareAvailable: boolean;
   theme: Theme | "system";
   refresh: () => void;
 }> = React.memo((props) => {
@@ -35,10 +38,10 @@ export const AppMainMenu: React.FC<{
       <MainMenu.DefaultItems.SaveToActiveFile />
       <MainMenu.DefaultItems.Export />
       <MainMenu.DefaultItems.SaveAsImage />
-      {props.isCollabEnabled && (
+      {props.isShareAvailable && isSharingEnabled && (
         <MainMenu.DefaultItems.LiveCollaborationTrigger
-          isCollaborating={props.isCollaborating}
-          onSelect={() => props.onCollabDialogOpen()}
+          isCollaborating={false}
+          onSelect={() => props.onShareDialogOpen()}
         />
       )}
       <MainMenu.Item icon={iconsIcon} onSelect={() => props.onIconsOpen()}>

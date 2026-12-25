@@ -131,6 +131,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/shared",
+      "destination": "/index.html"
+    },
+    {
       "source": "/mcp",
       "destination": "/api/server"
     },
