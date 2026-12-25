@@ -55,6 +55,33 @@
           "value": "frame-ancestors 'none'"
         }
       ]
+    },
+    {
+      "source": "/mcp",
+      "headers": [
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "*"
+        }
+      ]
+    },
+    {
+      "source": "/oauth/(token|register)",
+      "headers": [
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "*"
+        }
+      ]
+    },
+    {
+      "source": "/.well-known/oauth-(.*)",
+      "headers": [
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "*"
+        }
+      ]
     }
   ],
   "redirects": [
@@ -125,5 +152,7 @@
   "buildCommand": "VITE_APP_DISABLE_SENTRY=true pnpm build && pnpm build:mcp",
   "outputDirectory": "excalidraw-app/build",
   "installCommand": "pnpm install --frozen-lockfile --config.confirm-modules-purge=false",
-  "regions": ["bom1"]
+  "regions": [
+    "bom1"
+  ]
 }
