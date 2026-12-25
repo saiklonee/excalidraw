@@ -71,6 +71,7 @@
     "build:fractional-indexing": "pnpm --dir packages/fractional-indexing build:esm",
     "build:laser-pointer": "pnpm --dir packages/laser-pointer build:esm",
     "build:packages": "pnpm build:common && pnpm build:fractional-indexing && pnpm build:laser-pointer && pnpm build:math && pnpm build:sloppy && pnpm build:element && pnpm build:history && pnpm build:excalidraw",
+    "build:mcp": "node scripts/buildMcpServer.mjs",
     "build:version": "pnpm --dir excalidraw-app build:version",
     "stats:bundle": "pnpm --dir excalidraw-app exec cross-env VITE_APP_ENABLE_TRACKING=true vite build --config ../scripts/stats/vite.config.mts",
     "stats:perf": "node ./scripts/stats/perf.mjs",

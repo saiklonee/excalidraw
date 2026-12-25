@@ -1,0 +1,337 @@
+/**
+ * The server for AI apps, with the official MCP client, against the Firebase
+ * emulators. Skipped without them: see firebase-accounts/README.md.
+ */
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+
+import { withStore } from "../mcp/firebaseUser";
+import { handleRequest } from "../mcp/handler";
+import { createSealer } from "../mcp/seal";
+
+import type { AccountStore } from "../accounts/store";
+
+import type { OAuthClientProvider } from "@modelcontextprotocol/client";
+
+// as in the server's bundle
+vi.mock("firebase/firestore", () => import("../mcp/firestoreLite"));
+vi.setConfig({ testTimeout: 30_000 });
+
+const ORIGIN = "https://draw.example";
+const CALLBACK = "https://app.example/callback";
+const firebase = {
+  config: { apiKey: "demo", projectId: "demo-excalidraw" },
+  useEmulator: true,
+};
+const env = { secret: "test secret", firebase };
+
+const site = (path: string, init?: RequestInit) =>
+  handleRequest(new Request(`${ORIGIN}${path}`, init), env);
+
+const fetchSite = async (url: string | URL, init?: RequestInit) =>
+  handleRequest(
+    new Request(url, {
+      ...init,
+      // jsdom's isn't what Node's Request takes
+      body:
+        init?.body instanceof URLSearchParams
+          ? init.body.toString()
+          : init?.body,
+      signal: undefined,
+    }),
+    env,
+  );
+
+const signUp = async () => {
+  const response = await fetch(
+    "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ returnSecureToken: true }),
+    },
+  );
+  const { localId, idToken, refreshToken } = await response.json();
+  return {
+    refreshToken: refreshToken as string,
+    inStore: <T>(callback: (store: AccountStore) => Promise<T>) =>
+      withStore(firebase, { uid: localId, idToken }, callback),
+  };
+};
+type Account = Awaited<ReturnType<typeof signUp>>;
+
+const askPage = (path: string, body: unknown, origin = ORIGIN) =>
+  site(path, {
+    method: "POST",
+    headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+const approve = async (account: Account, query: string) => {
+  const response = await askPage("/oauth/approve", {
+    query,
+    firebaseToken: account.refreshToken,
+  });
+  const answer = await response.json();
+  expect(answer).toEqual({ redirectUrl: expect.any(String) });
+  return new URL(answer.redirectUrl);
+};
+
+/** An app as the official library makes them. */
+const createApp = () => {
+  const saved: Record<string, any> = {};
+  let authorizationURL: URL | undefined;
+  const provider: OAuthClientProvider = {
+    redirectUrl: CALLBACK,
+    clientMetadata: { client_name: "Claude", redirect_uris: [CALLBACK] },
+    state: () => "some state",
+    clientInformation: () => saved.client,
+    saveClientInformation: (client) => {
+      saved.client = client;
+    },
+    tokens: () => saved.tokens,
+    saveTokens: (tokens) => {
+      saved.tokens = tokens;
+    },
+    redirectToAuthorization: (url) => {
+      authorizationURL = url;
+    },
+    saveCodeVerifier: (verifier) => {
+      saved.verifier = verifier;
+    },
+    codeVerifier: () => saved.verifier,
+    saveDiscoveryState: (state) => {
+      saved.discovery = state;
+    },
+    discoveryState: () => saved.discovery,
+  };
+  const createTransport = () =>
+    new StreamableHTTPClientTransport(new URL(`${ORIGIN}/mcp`), {
+      authProvider: provider,
+      fetch: fetchSite,
+    });
+  const connect = async () => {
+    const client = new Client({ name: "test", version: "1" });
+    await client.connect(createTransport());
+    return client;
+  };
+  return {
+    saved,
+    connect,
+    getQuery: () => authorizationURL!.search,
+    start: async () => {
+      await expect(connect()).rejects.toThrow();
+      expect(authorizationURL!.href).toContain(`${ORIGIN}/connect?`);
+    },
+    finish: (redirect: URL) =>
+      createTransport().finishAuth(redirect.searchParams),
+  };
+};
+
+const connectApp = async (account: Account) => {
+  const app = createApp();
+  await app.start();
+  await app.finish(await approve(account, app.getQuery()));
+  return { app, client: await app.connect() };
+};
+
+const call = async (client: Client, name: string, args: object = {}) => {
+  const result: any = await client.callTool({
+    name,
+    arguments: args as Record<string, unknown>,
+  });
+  const { text } = result.content[0];
+  return result.isError ? { error: text } : JSON.parse(text);
+};
+
+const postToken = (params: Record<string, string>) =>
+  site("/oauth/token", {
+    method: "POST",
+    body: new URLSearchParams(params).toString(),
+  });
+
+(process.env.FIRESTORE_EMULATOR_HOST ? describe : describe.skip)(
+  "server for AI apps",
+  () => {
+    it("lets an app draw, read and edit once it's allowed to", async () => {
+      const account = await signUp();
+      const { client } = await connectApp(account);
+      const { tools } = await client.listTools();
+      expect(tools.map(({ name }) => name).sort()).toEqual([
+        "create_drawing",
+        "create_folder",
+        "edit_drawing",
+        "list_drawings",
+        "read_drawing",
+      ]);
+
+      const folder = await call(client, "create_folder", { name: "Plans" });
+      const drawing = await call(client, "create_drawing", {
+        name: "Flow",
+        inFolder: folder.id,
+        shapes: [
+          { id: "a", type: "rectangle", x: 0, y: 0, text: "Start" },
+          { id: "b", type: "ellipse", x: 400, y: 0, text: "End" },
+          { type: "arrow", from: "a", to: "b" },
+        ],
+      });
+      expect(drawing.link).toBe(`${ORIGIN}/edit?file=${drawing.id}`);
+      expect(drawing.shapeIds.slice(0, 2)).toEqual(["a", "b"]);
+
+      expect(await call(client, "list_drawings")).toMatchObject({
+        folders: [{ id: folder.id, name: "Plans" }],
+        drawings: [{ id: drawing.id, name: "Flow", inFolder: folder.id }],
+      });
+      expect(
+        (await call(client, "list_drawings", { search: "zzz" })).drawings,
+      ).toEqual([]);
+
+      await call(client, "edit_drawing", {
+        id: drawing.id,
+        update: [{ id: "b", text: "Done", y: 200 }],
+      });
+      const read = await call(client, "read_drawing", { id: drawing.id });
+      expect(read.shapes[1]).toMatchObject({ id: "b", y: 200, text: "Done" });
+      expect(read.shapes[2]).toMatchObject({ from: "a", to: "b" });
+
+      // how it was is kept, with the name of who changed it
+      await account.inStore(async (store) => {
+        const { backup } = (await store.loadScene(drawing.id)).drawing;
+        expect(backup).toMatchObject({ appName: "Claude", revision: 1 });
+        expect(await store.loadBackup(drawing.id, 1)).toContain("End");
+        expect(await store.listDrawings()).toHaveLength(1);
+      });
+    });
+
+    it("tells the app what's wrong, and changes nothing", async () => {
+      const account = await signUp();
+      const { client } = await connectApp(account);
+      const { id } = await call(client, "create_drawing", {
+        name: "A",
+        shapes: [{ id: "a", type: "rectangle", x: 0, y: 0 }],
+      });
+      expect(
+        (
+          await call(client, "edit_drawing", {
+            id,
+            update: [{ id: "a", x: 50 }, { id: "nope" }],
+          })
+        ).error,
+      ).toContain("nope");
+      expect((await call(client, "read_drawing", { id })).shapes[0].x).toBe(0);
+      expect(
+        (await call(client, "read_drawing", { id: "missing" })).error,
+      ).toContain("no drawing");
+      expect(
+        (
+          await call(client, "create_drawing", {
+            name: "B",
+            inFolder: "missing",
+            shapes: [],
+          })
+        ).error,
+      ).toContain("no folder");
+    });
+
+    it("keeps each account to itself", async () => {
+      const [alice, bob] = await Promise.all([signUp(), signUp()]);
+      const [a, b] = await Promise.all([connectApp(alice), connectApp(bob)]);
+      const { id } = await call(a.client, "create_drawing", {
+        name: "Secret",
+        shapes: [],
+      });
+      expect((await call(b.client, "list_drawings")).drawings).toEqual([]);
+      expect((await call(b.client, "read_drawing", { id })).error).toContain(
+        "no drawing",
+      );
+    });
+
+    it("shuts an app out as soon as it's disconnected", async () => {
+      const account = await signUp();
+      const { app, client } = await connectApp(account);
+      const { refresh_token, access_token } = app.saved.tokens;
+      const payload = await (
+        await createSealer(env.secret, ORIGIN)
+      ).unseal("access", access_token);
+      await account.inStore((store) =>
+        store.deleteConnection(payload!.connectionId),
+      );
+      await expect(call(client, "list_drawings")).rejects.toThrow();
+      const refresh = await postToken({
+        grant_type: "refresh_token",
+        refresh_token,
+        client_id: app.saved.client.client_id,
+      });
+      expect(refresh.status).toBe(400);
+      expect((await refresh.json()).error).toBe("invalid_grant");
+    });
+
+    it("renews access with each refresh token", async () => {
+      const account = await signUp();
+      const { app } = await connectApp(account);
+      const { client_id } = app.saved.client;
+      const refresh = async (refresh_token: string) => {
+        const response = await postToken({
+          grant_type: "refresh_token",
+          refresh_token,
+          client_id,
+        });
+        return (await response.json()) as Record<string, any>;
+      };
+      const second = await refresh(app.saved.tokens.refresh_token);
+      expect(second.expires_in).toBeGreaterThan(3000);
+      const third = await refresh(second.refresh_token);
+      app.saved.tokens = third;
+      expect(
+        (await call(await app.connect(), "list_drawings")).drawings,
+      ).toEqual([]);
+      // an old one means that someone copied it: access ends for both
+      expect((await refresh(app.saved.tokens.refresh_token)).error).toBe(
+        undefined,
+      );
+      expect((await refresh(second.refresh_token)).error).toBe("invalid_grant");
+      expect((await refresh(third.refresh_token)).error).toBe("invalid_grant");
+    });
+
+    it("gives access only for the code, to the app that asked", async () => {
+      const account = await signUp();
+      const app = createApp();
+      await app.start();
+      const redirect = await approve(account, app.getQuery());
+      expect(redirect.origin + redirect.pathname).toBe(CALLBACK);
+      expect(redirect.searchParams.get("state")).toBe("some state");
+      expect(redirect.searchParams.get("iss")).toBe(ORIGIN);
+
+      const right = {
+        grant_type: "authorization_code",
+        code: redirect.searchParams.get("code")!,
+        client_id: app.saved.client.client_id,
+        redirect_uri: CALLBACK,
+        code_verifier: app.saved.verifier,
+      };
+      for (const wrong of [
+        { code: "made up" },
+        { client_id: "someone else" },
+        { redirect_uri: "https://evil.example/callback" },
+        { code_verifier: "x".repeat(43) },
+        { code: right.code, grant_type: "refresh_token" },
+      ]) {
+        expect((await postToken({ ...right, ...wrong })).status).toBe(400);
+      }
+      expect((await postToken(right)).status).toBe(200);
+      expect((await postToken(right)).status).toBe(400);
+    });
+
+    it("refuses a sign-in that isn't one", async () => {
+      const app = createApp();
+      await app.start();
+      const response = await askPage("/oauth/approve", {
+        query: app.getQuery(),
+        firebaseToken: "made up",
+      });
+      expect(response.status).toBe(401);
+    });
+  },
+);

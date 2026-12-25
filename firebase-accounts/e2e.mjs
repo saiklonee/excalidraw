@@ -8,15 +8,22 @@
  *     VITE_APP_ACCOUNTS_FIREBASE_CONFIG='{"apiKey":"demo","authDomain":"localhost","projectId":"demo-excalidraw"}'
  *     VITE_APP_ACCOUNTS_EMULATOR=true
  *
+ * and build the server for AI apps with the same (`pnpm build:mcp`). Serve both with
+ * `node firebase-accounts/serve.mjs 3000`.
+ *
  * Then: `node firebase-accounts/e2e.mjs http://localhost:3000 [screenshots folder]`.
  * Uses the repository's Playwright. `CHROMIUM_PATH` picks another browser.
  */
 /* eslint-disable no-console */
 import assert from "node:assert/strict";
+import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 
 const { chromium, devices } = createRequire(import.meta.url)("playwright");
+const { Client, StreamableHTTPClientTransport } = createRequire(
+  new URL("../excalidraw-app/package.json", import.meta.url),
+)("@modelcontextprotocol/client");
 
 const [url, screenshots] = process.argv.slice(2);
 const run = Date.now().toString(36);
@@ -178,6 +185,52 @@ const openMenu = (page, name, action) =>
 const item = (page, name) =>
   page.locator(".accounts-item__link", { hasText: name });
 
+/** An AI app on this computer, as the official library makes them. */
+const createAIApp = async () => {
+  let onCallback;
+  const callback = new Promise((resolve) => (onCallback = resolve));
+  const listener = http.createServer((request, response) => {
+    response.end("Connected");
+    onCallback(new URL(request.url, "http://localhost").searchParams);
+  });
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const redirectUrl = `http://127.0.0.1:${listener.address().port}/callback`;
+  const saved = {};
+  const authProvider = {
+    redirectUrl,
+    clientMetadata: { client_name: "Claude", redirect_uris: [redirectUrl] },
+    clientInformation: () => saved.client,
+    saveClientInformation: (client) => (saved.client = client),
+    tokens: () => saved.tokens,
+    saveTokens: (tokens) => (saved.tokens = tokens),
+    redirectToAuthorization: (address) => (saved.address = address),
+    saveCodeVerifier: (verifier) => (saved.verifier = verifier),
+    codeVerifier: () => saved.verifier,
+    saveDiscoveryState: (state) => (saved.discovery = state),
+    discoveryState: () => saved.discovery,
+  };
+  const createTransport = () =>
+    new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { authProvider });
+  let client = new Client({ name: "e2e", version: "1" });
+  await assert.rejects(client.connect(createTransport()));
+  return {
+    address: saved.address.href,
+    finish: async () => {
+      const answer = await callback;
+      listener.close();
+      listener.closeAllConnections();
+      await createTransport().finishAuth(answer);
+      client = new Client({ name: "e2e", version: "1" });
+      await client.connect(createTransport());
+    },
+    call: async (name, args) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.ok(!result.isError, result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    },
+  };
+};
+
 const confirm = (page, name) =>
   page.locator("dialog").getByRole("button", { name }).click();
 
@@ -287,12 +340,22 @@ try {
     });
     assert.ok(redPixels > 1000, `${redPixels} red pixels`);
 
-    // the same drawing in both, changed in both
+    // the same drawing in both: changes in one show in the other
     await drawRectangle(other, 300, 550);
     await waitForStatus(other, "Saving");
     await waitForStatus(other, "Saved");
-    await drawRectangle(page, 300, 550);
+    await page.waitForTimeout(1500);
+    assert.equal(await countElements(page), 3);
+    await waitForStatus(page, "Saved");
+
+    // changed in both
+    await alice.setOffline(true);
     await drawRectangle(page, 500, 550);
+    await waitForStatus(page, "Offline");
+    await drawRectangle(other, 500, 200);
+    await waitForStatus(other, "Saving");
+    await waitForStatus(other, "Saved");
+    await alice.setOffline(false);
     await page.getByText("your version is now a separate file").waitFor();
     await waitForStatus(page, "Saved");
     await screenshot(page, "conflict");
@@ -301,13 +364,13 @@ try {
     await page.reload();
     assert.equal(await countElements(page), 4);
     await other.reload();
-    assert.equal(await countElements(other), 3);
+    assert.equal(await countElements(other), 4);
     await context.close();
   });
 
   await step("work done offline survives closing the tab", async () => {
     await page.goto(drawingURL);
-    assert.equal(await countElements(page), 3);
+    assert.equal(await countElements(page), 4);
     await alice.setOffline(true);
     await drawRectangle(page, 600, 200);
     await waitForStatus(page, "Offline");
@@ -325,7 +388,7 @@ try {
     const reopened = await alice.newPage();
     await reopened.goto(drawingURL);
     await waitForStatus(reopened, "Saved");
-    assert.equal(await countElements(reopened), 4);
+    assert.equal(await countElements(reopened), 5);
     await reopened.close();
   });
 
@@ -364,6 +427,135 @@ try {
     await item(dashboard, "Work").click();
     await item(dashboard, "Plan (copy from this device)").waitFor();
     await screenshot(dashboard, "folder");
+  });
+
+  await step("an AI app connects, draws and edits", async () => {
+    const app = await createAIApp();
+    const ai = await alice.newPage();
+    await ai.goto(app.address);
+    await ai
+      .getByRole("heading", { name: "Claude wants to access your drawings" })
+      .waitFor();
+    await ai.getByText("an app on this computer").waitFor();
+    await screenshot(ai, "connect");
+    await ai.getByRole("button", { name: "Allow" }).click();
+    await app.finish();
+
+    const { id, link } = await app.call("create_drawing", {
+      name: "Sign-up flow",
+      shapes: [
+        {
+          id: "form",
+          type: "rectangle",
+          x: 0,
+          y: 0,
+          text: "Fill in the form",
+          backgroundColor: "#a5d8ff",
+        },
+        { id: "ok", type: "diamond", x: 340, y: -40, text: "Valid?" },
+        { id: "done", type: "ellipse", x: 720, y: 0, text: "Account created" },
+        { type: "arrow", from: "form", to: "ok" },
+        { type: "arrow", from: "ok", to: "done", text: "yes" },
+        {
+          type: "arrow",
+          from: "ok",
+          to: "form",
+          text: "no",
+          points: [
+            [440, 200],
+            [440, 260],
+            [100, 260],
+            [100, 80],
+          ],
+        },
+        {
+          type: "text",
+          x: 0,
+          y: -120,
+          text: "How sign-up works",
+          fontSize: 28,
+        },
+      ],
+    });
+    assert.equal(link, `${url}/edit?file=${id}`);
+    await ai.goto(link);
+    const before = await countElements(ai);
+    await screenshot(ai, "ai-drawing");
+    // drawing it in the browser doesn't change it
+    await ai.waitForTimeout(4000);
+    assert.equal((await app.call("read_drawing", { id })).shapeCount, 7);
+    assert.equal(await ai.getByText("changed this drawing").count(), 0);
+
+    const edit = () =>
+      app.call("edit_drawing", {
+        id,
+        remove: ["done"],
+        add: [
+          { id: "mail", type: "rectangle", x: 720, y: 0, text: "Send email" },
+          { id: "end", type: "ellipse", x: 720, y: 260, text: "Done" },
+          { type: "arrow", from: "mail", to: "end" },
+        ],
+        update: [{ id: "form", text: "Fill in the sign-up form", y: 40 }],
+      });
+    await edit();
+    await ai.getByText("Claude changed this drawing").waitFor();
+    await ai.waitForTimeout(1000);
+    await screenshot(ai, "ai-changed");
+    const after = await countElements(ai);
+    assert.equal(after, before + 3);
+    await waitForStatus(ai, "Saved");
+
+    await ai.getByRole("button", { name: "Restore my version" }).click();
+    await ai
+      .getByText("Claude changed this drawing")
+      .waitFor({ state: "detached" });
+    await waitForStatus(ai, "Saved");
+    assert.equal(await countElements(ai), before);
+    await screenshot(ai, "ai-restored");
+    await ai.reload();
+    assert.equal(await countElements(ai), before);
+    assert.equal(await ai.getByText("changed this drawing").count(), 0);
+
+    await edit();
+    await ai.getByRole("button", { name: "Keep changes" }).click();
+    await ai.waitForTimeout(1500);
+    await ai.reload();
+    assert.equal(await countElements(ai), after);
+    await ai.waitForTimeout(1500);
+    assert.equal(await ai.getByText("changed this drawing").count(), 0);
+
+    // changed here without a connection, and by the app meanwhile
+    await alice.setOffline(true);
+    await drawRectangle(ai, 300, 650);
+    await waitForStatus(ai, "Offline");
+    await app.call("edit_drawing", { id, remove: ["mail"] });
+    await alice.setOffline(false);
+    await ai.getByText("your version is now a separate file").waitFor();
+    assert.equal(await countElements(ai), after + 1);
+
+    await ai.goto(`${url}/dashboard?view=settings`);
+    await ai.getByText("How to connect Claude").click();
+    await ai
+      .getByRole("button", { name: "Disconnect Claude" })
+      .scrollIntoViewIfNeeded();
+    await screenshot(ai, "settings-ai-apps");
+    await ai.getByRole("button", { name: "Disconnect Claude" }).click();
+    await confirm(ai, "Disconnect");
+    await ai.getByText("None yet").waitFor();
+    await assert.rejects(app.call("list_drawings", {}));
+    await ai.close();
+  });
+
+  await step("cancelling gives an AI app nothing", async () => {
+    const app = await createAIApp();
+    const ai = await alice.newPage();
+    await ai.goto(app.address);
+    await ai.getByRole("button", { name: "Cancel" }).click();
+    await assert.rejects(app.finish(), /access_denied/);
+    await ai.goto(`${app.address}&redirect_uri=https://evil.example/`);
+    await ai.getByText("sent to an address that isn't its own").waitFor();
+    await screenshot(ai, "connect-refused");
+    await ai.close();
   });
 
   await step("someone else can't open the link", async () => {

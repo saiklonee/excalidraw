@@ -11,4 +11,5 @@ export const APP_ROUTES = {
   dashboard: "/dashboard",
   edit: "/edit",
   privacy: "/privacy",
+  connect: "/connect",
 } as const;

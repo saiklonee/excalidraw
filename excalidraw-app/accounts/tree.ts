@@ -1,5 +1,6 @@
 import type { Folder, ParentId } from "./types";
 
+export const MAX_DRAWINGS = 200;
 export const MAX_FOLDER_DEPTH = 10;
 
 /** Folders from the top level down to `id`, which is included. */

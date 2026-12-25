@@ -46,6 +46,15 @@
           "value": "*"
         }
       ]
+    },
+    {
+      "source": "/connect",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        }
+      ]
     }
   ],
   "redirects": [
@@ -80,10 +89,41 @@
     {
       "source": "/privacy",
       "destination": "/index.html"
+    },
+    {
+      "source": "/connect",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/mcp",
+      "destination": "/api/server"
+    },
+    {
+      "source": "/oauth/:path*",
+      "destination": "/api/server"
+    },
+    {
+      "source": "/.well-known/oauth-protected-resource",
+      "destination": "/api/server"
+    },
+    {
+      "source": "/.well-known/oauth-protected-resource/mcp",
+      "destination": "/api/server"
+    },
+    {
+      "source": "/.well-known/oauth-authorization-server",
+      "destination": "/api/server"
     }
   ],
+  "functions": {
+    "api/server.mjs": {
+      "includeFiles": "excalidraw-app/dist/server.mjs",
+      "maxDuration": 60
+    }
+  },
   "framework": null,
-  "buildCommand": "VITE_APP_DISABLE_SENTRY=true pnpm build",
+  "buildCommand": "VITE_APP_DISABLE_SENTRY=true pnpm build && pnpm build:mcp",
   "outputDirectory": "excalidraw-app/build",
-  "installCommand": "pnpm install --frozen-lockfile --config.confirm-modules-purge=false"
+  "installCommand": "pnpm install --frozen-lockfile --config.confirm-modules-purge=false",
+  "regions": ["bom1"]
 }

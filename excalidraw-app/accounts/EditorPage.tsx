@@ -1,8 +1,10 @@
 import {
+  CaptureUpdateAction,
   Excalidraw,
   ExcalidrawAPIProvider,
   MainMenu,
   Region,
+  restoreElements,
   TTDDialogTrigger,
   useExcalidrawAPI,
 } from "@excalidraw/excalidraw";
@@ -54,10 +56,12 @@ import {
 import type { Drafts } from "./drafts";
 import type { OpenDrawing } from "./saver";
 import type { AccountStore } from "./store";
-import type { SaveStatus, Scene } from "./types";
+import type { Backup, Drawing, SaveStatus, Scene } from "./types";
 
 /** how long leaving waits for the last changes to be saved */
 const LEAVE_TIMEOUT = 4000;
+/** how soon to look again whether someone's done with what they're drawing */
+const BUSY_DELAY = 1000;
 
 type LoadedDrawing = {
   drawing: OpenDrawing;
@@ -178,6 +182,40 @@ const Editor = ({
   const sceneRef = useRef<Scene | null>(null);
   const signatureRef = useRef<string | null>(null);
   const saverRef = useRef<SceneSaver | null>(null);
+  /** images that are in the account */
+  const savedImageIdsRef = useRef(loaded.accountImageIds);
+
+  /** the drawing as it is in the account, maybe changed elsewhere */
+  const [latest, setLatest] = useState<Drawing | null>(null);
+  const [handledBackup, setHandledBackup] = useState<number | null>(null);
+  const [isRestoring, setIsRestoring] = useState(false);
+
+  const loadImages = useCallback(
+    async (ids: readonly string[]) => {
+      const loadedIds = excalidrawAPI?.getFiles() ?? {};
+      const images = await Promise.all(
+        ids
+          .filter((id) => !(id in loadedIds))
+          .map((id) =>
+            store.loadImage(id as FileId).catch((error) => {
+              console.error(error);
+              return null;
+            }),
+          ),
+      );
+      if (!excalidrawAPI || excalidrawAPI.isDestroyed) {
+        return;
+      }
+      const loadedImages = images.filter((image) => image !== null);
+      excalidrawAPI.addFiles(loadedImages);
+      if (loadedImages.length < images.length) {
+        setNotice(
+          "Some images couldn't be loaded. Reload the page to try again.",
+        );
+      }
+    },
+    [excalidrawAPI, store],
+  );
 
   useEffect(() => {
     const saver = new SceneSaver({
@@ -250,40 +288,143 @@ const Editor = ({
   });
 
   useEffect(() => {
-    if (!excalidrawAPI || !loaded.accountImageIds.length) {
+    if (excalidrawAPI && loaded.accountImageIds.length) {
+      loadImages(loaded.accountImageIds);
+    }
+  }, [excalidrawAPI, loadImages, loaded]);
+
+  useEffect(
+    () =>
+      store.watchDrawing(drawing.id, setLatest, (error) =>
+        console.error(error),
+      ),
+    [store, drawing.id],
+  );
+
+  // Shows changes that were saved elsewhere, e.g. by an AI app. If there are
+  // changes here that aren't saved yet, saving them sorts it out.
+  const isSaved = status.type === "saved";
+  useEffect(() => {
+    if (!excalidrawAPI || !isSaved || latest?.id !== drawing.id) {
       return;
     }
     let isCurrent = true;
-    Promise.all(
-      loaded.accountImageIds.map((id) =>
-        store.loadImage(id as FileId).catch((error) => {
-          console.error(error);
-          return null;
-        }),
-      ),
-    ).then((images) => {
-      if (!isCurrent) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const isOutdated = () => {
+      const saver = saverRef.current;
+      return (
+        isCurrent &&
+        !!saver &&
+        !saver.hasUnsavedChanges() &&
+        latest.revision > saver.getRevision()
+      );
+    };
+    const isDrawing = () => {
+      const appState = excalidrawAPI.getAppState();
+      return !!(
+        appState.editingTextElement ||
+        appState.newElement ||
+        appState.multiElement ||
+        appState.resizingElement ||
+        appState.selectedElementsAreBeingDragged ||
+        appState.cursorButton === "down"
+      );
+    };
+
+    const update = async () => {
+      if (!isOutdated()) {
         return;
       }
-      const loadedImages = images.filter((image) => image !== null);
-      excalidrawAPI.addFiles(loadedImages);
-      if (loadedImages.length < images.length) {
-        setNotice(
-          "Some images couldn't be loaded. Reload the page to try again.",
-        );
+      const scene = await store.loadScene(drawing.id);
+      if (!isOutdated()) {
+        return;
       }
-    });
+      if (isDrawing()) {
+        timer = setTimeout(tryUpdate, BUSY_DELAY);
+        return;
+      }
+      const { revision, imageIds } = scene.drawing;
+      const { elements, appState } = JSON.parse(scene.json);
+      saverRef.current!.setSaved(revision, imageIds);
+      savedImageIdsRef.current = [...savedImageIdsRef.current, ...imageIds];
+      // what the editor has next is what's saved, and not a change
+      signatureRef.current = null;
+      excalidrawAPI.updateScene({
+        elements: restoreElements(elements, null),
+        appState: {
+          viewBackgroundColor:
+            appState?.viewBackgroundColor ??
+            getDefaultAppState().viewBackgroundColor,
+        },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      loadImages(imageIds);
+    };
+    const tryUpdate = () =>
+      update().catch((error) => {
+        // the next save notices that the drawing was changed
+        console.error(error);
+      });
+
+    tryUpdate();
     return () => {
       isCurrent = false;
+      clearTimeout(timer);
     };
-  }, [excalidrawAPI, loaded, store]);
+  }, [excalidrawAPI, store, drawing.id, isSaved, latest, loadImages]);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  /** The buttons in a notice go away once clicked, and the focus with them. */
+  const focusEditor = () =>
+    containerRef.current?.querySelector<HTMLElement>(".excalidraw")?.focus();
+
+  const restoreBackup = async (backup: Backup) => {
+    if (!excalidrawAPI) {
+      return;
+    }
+    setIsRestoring(true);
+    try {
+      const json = await store.loadBackup(drawing.id, backup.revision);
+      // as a change of theirs, so that it can be undone as well
+      excalidrawAPI.updateScene({
+        elements: restoreElements(JSON.parse(json).elements, null),
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      setHandledBackup(backup.revision);
+      focusEditor();
+      loadImages(backup.imageIds);
+      // the editor tells about the change once it's drawn
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await saverRef.current?.flush();
+      if (!saverRef.current?.hasUnsavedChanges()) {
+        await store.clearBackup(drawing.id, backup.revision);
+      }
+    } catch (error) {
+      console.error(error);
+      setNotice(
+        `Your version couldn't be restored. ${getActionErrorMessage(error)}`,
+      );
+    } finally {
+      setIsRestoring(false);
+    }
+  };
+
+  const keepChanges = (backup: Backup) => {
+    setHandledBackup(backup.revision);
+    focusEditor();
+    // if it fails, they're asked again next time
+    store
+      .clearBackup(drawing.id, backup.revision)
+      .catch((error) => console.error(error));
+  };
 
   const onChange: ExcalidrawProps["onChange"] = (elements, appState, files) => {
     if (appState.isLoading) {
       return;
     }
     const scene = { elements, appState, files };
-    const signature = getSignature(scene, loaded.accountImageIds);
+    const signature = getSignature(scene, savedImageIdsRef.current);
     if (signatureRef.current === null) {
       signatureRef.current = signature;
     } else if (signature !== signatureRef.current) {
@@ -344,8 +485,11 @@ const Editor = ({
     [],
   );
 
+  const backup = latest?.id === drawing.id ? latest.backup : null;
+  const shownBackup = backup?.revision !== handledBackup ? backup : null;
+
   return (
-    <div className="accounts-editor">
+    <div className="accounts-editor" ref={containerRef}>
       <Excalidraw
         fontProviders={fontProviders}
         initialData={initialData}
@@ -445,8 +589,32 @@ const Editor = ({
         )}
       </Excalidraw>
 
-      {(status.type === "error" || status.type === "offline" || notice) && (
+      {(status.type === "error" ||
+        status.type === "offline" ||
+        notice ||
+        shownBackup) && (
         <div className="accounts-editor__notices">
+          {shownBackup && (
+            <div className="accounts-notice" role="status">
+              <p>{shownBackup.appName} changed this drawing.</p>
+              <button
+                type="button"
+                className="accounts-button"
+                disabled={isRestoring}
+                onClick={() => restoreBackup(shownBackup)}
+              >
+                {isRestoring ? "Restoring…" : "Restore my version"}
+              </button>
+              <button
+                type="button"
+                className="accounts-button"
+                disabled={isRestoring}
+                onClick={() => keepChanges(shownBackup)}
+              >
+                Keep changes
+              </button>
+            </div>
+          )}
           {(status.type === "error" || status.type === "offline") && (
             <div className="accounts-notice" role="alert">
               <p>

@@ -78,7 +78,8 @@ export const openAccountsPages = (): boolean => {
   const isAccountsRoute =
     pathname === APP_ROUTES.dashboard ||
     pathname === APP_ROUTES.edit ||
-    pathname === APP_ROUTES.privacy;
+    pathname === APP_ROUTES.privacy ||
+    pathname === APP_ROUTES.connect;
   if (isAccountsRoute && !isAccountsEnabled) {
     window.history.replaceState(null, "", "/");
   }

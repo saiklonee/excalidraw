@@ -21,6 +21,31 @@ export type Drawing = {
   updatedAt: number;
   /** images the drawing uses */
   imageIds: string[];
+  /** the version from before AI apps changed it */
+  backup: Backup | null;
+};
+
+export type Backup = {
+  /** the drawing's revision it's a copy of */
+  revision: number;
+  chunkCount: number;
+  imageIds: string[];
+  /** the app that made the last change */
+  appName: string;
+  /** what its last change was saved as */
+  appRevision: number;
+  createdAt: number;
+};
+
+/** An AI app that has access to the account. */
+export type Connection = {
+  id: string;
+  name: string;
+  /** where it says it's from */
+  host: string;
+  createdAt: number;
+  /** to the hour */
+  lastUsedAt: number;
 };
 
 export type Scene = {

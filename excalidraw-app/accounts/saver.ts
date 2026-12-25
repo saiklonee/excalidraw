@@ -106,6 +106,17 @@ export class SceneSaver {
 
   hasUnsavedChanges = () => this.version !== this.savedVersion;
 
+  /** Which revision the latest changes build on. */
+  getRevision = () => this.drawing.revision;
+
+  /** The editor shows a newer version, that was saved elsewhere. */
+  setSaved = (revision: number, imageIds: readonly string[]) => {
+    this.drawing.revision = revision;
+    for (const id of imageIds) {
+      this.uploadedImageIds.add(id);
+    }
+  };
+
   setName = (name: string) => {
     this.drawing.name = name;
   };

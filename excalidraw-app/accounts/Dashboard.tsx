@@ -21,6 +21,7 @@ import {
   getDescendantFolderIds,
   getPath,
   getVisibleParentId,
+  MAX_DRAWINGS,
   MAX_FOLDER_DEPTH,
 } from "./tree";
 import { ErrorText, Modal, NameModal, PageLink, useAction } from "./ui";
@@ -30,7 +31,6 @@ import type { User } from "./firebaseAccounts";
 import type { AccountStore } from "./store";
 import type { Drawing, Folder, ParentId } from "./types";
 
-const MAX_DRAWINGS = 200;
 /** the editor may still be saving as the dashboard opens */
 const DRAFTS_REFRESH_DELAY = 2000;
 

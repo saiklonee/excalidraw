@@ -9,10 +9,11 @@ import { APP_ROUTES } from "../app_routes";
 import { useHandleAppTheme } from "../useHandleAppTheme";
 
 import { setSignedInHint } from "./config";
+import { ConnectPage } from "./ConnectPage";
 import { Dashboard } from "./Dashboard";
 import { createDrafts } from "./drafts";
 import { EditorPage } from "./EditorPage";
-import { db, watchUser } from "./firebaseAccounts";
+import { db, signOutUser, watchUser } from "./firebaseAccounts";
 import { PrivacyPage } from "./PrivacyPage";
 import { getDashboardURL, navigate, useRoute } from "./router";
 import { SignInPage } from "./SignInPage";
@@ -119,6 +120,8 @@ const AccountsApp = () => {
     page = <LoadingPage />;
   } else if (user === null) {
     page = <SignInPage />;
+  } else if (pathname === APP_ROUTES.connect) {
+    page = <ConnectPage key={user.uid} user={user} onSignOut={signOutUser} />;
   } else {
     page = (
       <SignedInPages

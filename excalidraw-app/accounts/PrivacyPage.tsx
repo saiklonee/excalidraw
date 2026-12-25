@@ -16,6 +16,7 @@ export const PrivacyPage = () => (
       </li>
       <li>Your drawings with their images, and the names of your folders.</li>
       <li>When you created your account and last changed each drawing.</li>
+      <li>The names of AI apps you connect, and when they were last used.</li>
     </ul>
     <p>
       It's stored with Google Firebase. The site itself is hosted by Vercel.
@@ -26,6 +27,13 @@ export const PrivacyPage = () => (
       Other people using this site can't open your account's drawings. They
       aren't end-to-end encrypted though, so whoever runs this site could
       technically read them.
+    </p>
+
+    <h2>AI apps</h2>
+    <p>
+      If you connect an AI app like Claude, it can read all your drawings and
+      folders, and change them. What it reads goes to the company behind the
+      app, whose own privacy terms apply. You can disconnect it in the settings.
     </p>
 
     <h2>Deleting it</h2>

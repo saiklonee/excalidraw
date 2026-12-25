@@ -7,6 +7,7 @@ import type { Theme } from "@excalidraw/element/types";
 
 import { useAppLangCode } from "../app-language/language-state";
 
+import { AppConnections } from "./AppConnections";
 import { setSignedInHint } from "./config";
 import {
   confirmWithGoogle,
@@ -136,6 +137,8 @@ export const Settings = ({
           ))}
         </select>
       </div>
+
+      <AppConnections store={store} />
 
       <div className="accounts-settings__section">
         <h2>Delete account</h2>

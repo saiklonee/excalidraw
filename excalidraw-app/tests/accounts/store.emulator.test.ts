@@ -318,6 +318,161 @@ vi.setConfig({ testTimeout: 30_000 });
     expect(await store.loadImage("fresh" as FileId)).not.toBe(null);
   });
 
+  describe("changes by AI apps", () => {
+    const scene = (json: string, imageIds: string[] = []) => ({
+      json,
+      imageIds,
+    });
+    const asApp = (json: string, baseRevision: number) => ({
+      ...scene(json),
+      baseRevision,
+      appName: "Claude",
+    });
+
+    it("should keep the version from before the first of them", async () => {
+      const { store } = setup();
+      const big = JSON.stringify(
+        Array.from({ length: 120_000 }, () => Math.random()),
+      );
+      const id = await store.createDrawing("A", null, scene(big));
+      await store.saveSceneAsApp(id, asApp("one", 1));
+      await store.saveSceneAsApp(id, asApp("two", 2));
+
+      const { drawing, json } = await store.loadScene(id);
+      expect(json).toBe("two");
+      expect(drawing.revision).toBe(3);
+      expect(drawing.backup).toMatchObject({
+        revision: 1,
+        appRevision: 3,
+        appName: "Claude",
+      });
+      expect(drawing.backup!.chunkCount).toBeGreaterThan(1);
+      expect(await store.loadBackup(id, 1)).toBe(big);
+
+      // the owner goes on from there, so that's what's kept next
+      await store.saveScene(id, save(3, "mine"));
+      expect((await store.loadScene(id)).drawing.backup!.revision).toBe(1);
+      await store.saveSceneAsApp(id, asApp("three", 4));
+      expect(await store.loadBackup(id, 4)).toBe("mine");
+      await expect(store.loadBackup(id, 1)).rejects.toThrow();
+    });
+
+    it("should refuse one based on an older revision", async () => {
+      const { store } = setup();
+      const id = await store.createDrawing("A", null, scene("{}"));
+      await store.saveScene(id, save(1, "mine"));
+      await expect(store.saveSceneAsApp(id, asApp("x", 1))).rejects.toThrow(
+        RevisionConflictError,
+      );
+      const { json, drawing } = await store.loadScene(id);
+      expect([json, drawing.backup]).toEqual(["mine", null]);
+    });
+
+    it("should forget the kept version when told to", async () => {
+      const { uid, db, store } = setup();
+      const id = await store.createDrawing("A", null, scene("old"));
+      await store.saveSceneAsApp(id, asApp("new", 1));
+      // of a version that isn't the one kept
+      await store.clearBackup(id, 7);
+      expect(await store.loadBackup(id, 1)).toBe("old");
+      await store.clearBackup(id, 1);
+      expect((await store.loadScene(id)).drawing.backup).toBe(null);
+      expect(
+        (await getDocs(collection(db, `users/${uid}/drawings/${id}/backup`)))
+          .size,
+      ).toBe(0);
+    });
+
+    it("should not delete images only the kept version uses", async () => {
+      const { store } = setup();
+      await store.saveImage(image("a"));
+      const kept = await store.createDrawing("A", null, scene("{}", ["a"]));
+      await store.saveSceneAsApp(kept, asApp("{}", 1));
+      const other = await store.createDrawing("B", null, scene("{}", ["a"]));
+      await store.deleteItems({ drawingId: other });
+      expect(await store.loadImage("a" as FileId)).not.toBe(null);
+      await store.deleteItems({ drawingId: kept });
+      expect(await store.loadImage("a" as FileId)).toBe(null);
+    });
+
+    it("should tell an open editor about them", async () => {
+      const { store } = setup();
+      const id = await store.createDrawing("A", null, scene("{}"));
+      const revisions: (number | undefined)[] = [];
+      const stop = store.watchDrawing(
+        id,
+        (drawing) => revisions.push(drawing?.revision),
+        () => {},
+      );
+      await vi.waitFor(() => expect(revisions).toContain(1));
+      await store.saveSceneAsApp(id, asApp("{}", 1));
+      await vi.waitFor(() => expect(revisions).toContain(2));
+      stop();
+    });
+  });
+
+  describe("connections", () => {
+    it("should end when deleted", async () => {
+      const { store } = setup();
+      const id = await store.createConnection("Claude", "claude.ai");
+      expect(await store.useConnection(id)).toBe(true);
+      expect(await first(store.watchConnections)).toMatchObject([
+        { id, name: "Claude", host: "claude.ai" },
+      ]);
+      await store.deleteConnection(id);
+      expect(await store.useConnection(id)).toBe(false);
+      expect(await store.renewConnection(id, 0)).toBe(null);
+    });
+
+    it("should take each token once, and the latest once more", async () => {
+      const { store } = setup();
+      const id = await store.createConnection("Claude", "claude.ai");
+      expect(await store.renewConnection(id, 0)).toEqual({
+        generation: 1,
+        name: "Claude",
+      });
+      expect(await store.renewConnection(id, 1)).toEqual({
+        generation: 2,
+        name: "Claude",
+      });
+      // its answer got lost
+      expect(await store.renewConnection(id, 1)).toEqual({
+        generation: 2,
+        name: "Claude",
+      });
+      expect(await store.renewConnection(id, 2)).toEqual({
+        generation: 3,
+        name: "Claude",
+      });
+      // copied by someone else
+      expect(await store.renewConnection(id, 1)).toBe(null);
+      expect(await store.useConnection(id)).toBe(false);
+    });
+
+    it("should end if its code is used twice", async () => {
+      const { store } = setup();
+      const id = await store.createConnection("Claude", "claude.ai");
+      expect(await store.renewConnection(id, 0)).toEqual({
+        generation: 1,
+        name: "Claude",
+      });
+      expect(await store.renewConnection(id, 0)).toBe(null);
+      expect(await store.useConnection(id)).toBe(false);
+    });
+
+    it("should be the account's own", async () => {
+      const { uid, store } = setup();
+      const id = await store.createConnection("Claude", "claude.ai");
+      const stranger = createStore(connect(newUid()), uid);
+      const denied = { code: "permission-denied" };
+      await expect(stranger.useConnection(id)).rejects.toMatchObject(denied);
+      await expect(stranger.deleteConnection(id)).rejects.toMatchObject(denied);
+      await expect(
+        stranger.createConnection("Mine", "evil.example"),
+      ).rejects.toMatchObject(denied);
+    });
+  });
+
   it("should leave nothing behind when the account is deleted", async () => {
     const { uid, db, store } = setup();
     await store.setDisplayName("Alice");
@@ -328,6 +483,13 @@ vi.setConfig({ testTimeout: 30_000 });
       json: "{}",
       imageIds: ["img"],
     });
+    await store.saveSceneAsApp(id, {
+      json: "{}",
+      imageIds: [],
+      baseRevision: 1,
+      appName: "Claude",
+    });
+    await store.createConnection("Claude", "claude.ai");
     await store.deleteEverything();
     const user = doc(db, "users", uid);
     expect((await getDoc(user)).exists()).toBe(false);
@@ -335,7 +497,9 @@ vi.setConfig({ testTimeout: 30_000 });
       "folders",
       "drawings",
       "images",
+      "connections",
       `drawings/${id}/chunks`,
+      `drawings/${id}/backup`,
       "images/img/chunks",
     ]) {
       expect((await getDocs(collection(user, path))).size).toBe(0);

@@ -5,8 +5,10 @@
  *     users/{uid}/folders/{id}
  *     users/{uid}/drawings/{id}           name, revision, …
  *     users/{uid}/drawings/{id}/chunks/n  the drawing itself
+ *     users/{uid}/drawings/{id}/backup/n  how it was before an AI app changed it
  *     users/{uid}/images/{id}             type
  *     users/{uid}/images/{id}/chunks/n    the image itself
+ *     users/{uid}/connections/{id}        an AI app that has access
  *
  * All writes are transactions, even those that read nothing: a plain write
  * made offline would never settle, while a transaction fails.
@@ -14,6 +16,7 @@
 import {
   Bytes,
   collection,
+  deleteField,
   doc,
   getDocFromServer,
   getDocsFromServer,
@@ -26,7 +29,13 @@ import {
 import type { FileId } from "@excalidraw/element/types";
 import type { BinaryFileData, DataURL } from "@excalidraw/excalidraw/types";
 
-import { joinBytes, packScene, splitBytes, unpackScene } from "./chunks";
+import {
+  joinBytes,
+  packScene,
+  SceneTooLargeError,
+  splitBytes,
+  unpackScene,
+} from "./chunks";
 
 import type {
   DocumentData,
@@ -36,11 +45,14 @@ import type {
   Transaction,
 } from "firebase/firestore";
 
-import type { Drawing, Folder, ParentId } from "./types";
+import type { Connection, Drawing, Folder, ParentId } from "./types";
 
 const MAX_SCENE_CHUNKS = 6;
 const MAX_IMAGE_CHUNKS = 5;
 const MAX_WRITES_PER_TRANSACTION = 400;
+/** both versions go in one request, which can't be over 10 MB (as base64) */
+const MAX_BYTES_WITH_BACKUP = 7_000_000;
+const LAST_USED_PRECISION_MS = 60 * 60 * 1000;
 /** an image may be uploaded a while before the drawing that uses it is saved */
 const UNUSED_IMAGE_GRACE_MS = 24 * 60 * 60 * 1000;
 
@@ -102,8 +114,27 @@ const toDrawing = (snapshot: DocumentSnapshot): Drawing => {
     revision: data.revision,
     updatedAt: toMillis(data.updatedAt),
     imageIds: data.imageIds,
+    backup: data.backup
+      ? { ...data.backup, createdAt: toMillis(data.backup.createdAt) }
+      : null,
   };
 };
+
+const toConnection = (snapshot: DocumentSnapshot): Connection => {
+  const data = snapshot.data()!;
+  return {
+    id: snapshot.id,
+    name: data.name,
+    host: data.host,
+    createdAt: toMillis(data.createdAt),
+    lastUsedAt: toMillis(data.lastUsedAt),
+  };
+};
+
+const getAllImageIds = ({ imageIds, backup }: Drawing) => [
+  ...imageIds,
+  ...(backup?.imageIds ?? []),
+];
 
 const dataURLToBytes = (dataURL: DataURL) =>
   Uint8Array.from(atob(dataURL.slice(dataURL.indexOf(",") + 1)), (char) =>
@@ -122,6 +153,7 @@ export const createStore = (db: Firestore, uid: string) => {
   const foldersRef = collection(userRef, "folders");
   const drawingsRef = collection(userRef, "drawings");
   const imagesRef = collection(userRef, "images");
+  const connectionsRef = collection(userRef, "connections");
 
   const write = (update: (transaction: Transaction) => void) =>
     runTransaction(db, async (transaction) => update(transaction));
@@ -136,26 +168,33 @@ export const createStore = (db: Firestore, uid: string) => {
     }
   };
 
-  const chunkRef = (parent: DocumentReference, index: number) =>
-    doc(parent, "chunks", String(index));
+  const chunkRef = (
+    parent: DocumentReference,
+    index: number,
+    name: "chunks" | "backup" = "chunks",
+  ) => doc(parent, name, String(index));
 
   const setChunks = (
     transaction: Transaction,
     parent: DocumentReference,
     chunks: readonly Uint8Array[],
     revision: number,
+    name?: "chunks" | "backup",
   ) => {
     chunks.forEach((chunk, index) => {
-      transaction.set(chunkRef(parent, index), {
+      transaction.set(chunkRef(parent, index, name), {
         data: Bytes.fromUint8Array(chunk),
         revision,
       });
     });
   };
 
-  const getDrawingRefs = (id: string) => {
+  const getDrawingRefs = ({ id, backup }: Drawing) => {
     const ref = doc(drawingsRef, id);
     return [
+      ...Array.from({ length: backup?.chunkCount ?? 0 }, (_, index) =>
+        chunkRef(ref, index, "backup"),
+      ),
       ...Array.from({ length: MAX_SCENE_CHUNKS }, (_, index) =>
         chunkRef(ref, index),
       ),
@@ -192,8 +231,11 @@ export const createStore = (db: Firestore, uid: string) => {
     );
   };
 
-  const readChunks = async (parent: DocumentReference) => {
-    const snapshot = await getDocsFromServer(collection(parent, "chunks"));
+  const readChunks = async (
+    parent: DocumentReference,
+    name: "chunks" | "backup" = "chunks",
+  ) => {
+    const snapshot = await getDocsFromServer(collection(parent, name));
     return snapshot.docs
       .map((chunk) => {
         const data = chunk.data();
@@ -234,6 +276,34 @@ export const createStore = (db: Firestore, uid: string) => {
       onDrawings: (drawings: Drawing[]) => void,
       onError: (error: Error) => void,
     ) => watch(drawingsRef, toDrawing, onDrawings, onError),
+
+    watchDrawing: (
+      id: string,
+      onDrawing: (drawing: Drawing | null) => void,
+      onError: (error: Error) => void,
+    ) =>
+      onSnapshot(
+        doc(drawingsRef, id),
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          // what's in the cache can be older than what's open
+          if (!snapshot.metadata.fromCache) {
+            onDrawing(snapshot.exists() ? toDrawing(snapshot) : null);
+          }
+        },
+        onError,
+      ),
+
+    watchConnections: (
+      onConnections: (connections: Connection[]) => void,
+      onError: (error: Error) => void,
+    ) => watch(connectionsRef, toConnection, onConnections, onError),
+
+    listFolders: async () =>
+      (await getDocsFromServer(foldersRef)).docs.map(toFolder),
+
+    listDrawings: async () =>
+      (await getDocsFromServer(drawingsRef)).docs.map(toDrawing),
 
     async createFolder(name: string, parentId: ParentId) {
       const ref = doc(foldersRef);
@@ -301,18 +371,18 @@ export const createStore = (db: Firestore, uid: string) => {
       const deleted = drawings.filter(isDeleted);
 
       await deleteRefs([
-        ...deleted.flatMap(({ id }) => getDrawingRefs(id)),
+        ...deleted.flatMap(getDrawingRefs),
         ...[...folderIds].map((id) => doc(foldersRef, id)),
       ]);
 
-      const deletedImageIds = new Set(deleted.flatMap((item) => item.imageIds));
+      const deletedImageIds = new Set(deleted.flatMap(getAllImageIds));
       if (!deletedImageIds.size) {
         return;
       }
       const usedImageIds = new Set(
         drawings
           .filter((drawing) => !isDeleted(drawing))
-          .flatMap((item) => item.imageIds),
+          .flatMap(getAllImageIds),
       );
       const images = await getDocsFromServer(imagesRef);
       await deleteRefs(
@@ -382,6 +452,179 @@ export const createStore = (db: Firestore, uid: string) => {
       });
     },
 
+    /**
+     * Saves an AI app's change. Unless the latest version is an app's as well,
+     * it's kept as the backup, for `loadBackup`.
+     */
+    async saveSceneAsApp(
+      id: string,
+      options: {
+        json: string;
+        imageIds: string[];
+        baseRevision: number;
+        appName: string;
+      },
+    ): Promise<void> {
+      const ref = doc(drawingsRef, id);
+      const chunks = await packScene(options.json);
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        const data = snapshot.data();
+        if (!data) {
+          throw new DrawingMissingError();
+        }
+        if (data.revision !== options.baseRevision) {
+          throw new RevisionConflictError();
+        }
+        const revision = data.revision + 1;
+        const isBackedUp = data.backup?.appRevision === data.revision;
+        const backupChunks = isBackedUp
+          ? []
+          : await Promise.all(
+              Array.from({ length: data.chunkCount }, async (_, index) => {
+                const chunk = await transaction.get(chunkRef(ref, index));
+                return (chunk.data()!.data as Bytes).toUint8Array();
+              }),
+            );
+        const bytes = [...chunks, ...backupChunks].reduce(
+          (total, chunk) => total + chunk.length,
+          0,
+        );
+        if (bytes > MAX_BYTES_WITH_BACKUP) {
+          throw new SceneTooLargeError();
+        }
+
+        transaction.update(ref, {
+          revision,
+          saveId: "",
+          chunkCount: chunks.length,
+          imageIds: options.imageIds,
+          updatedAt: serverTimestamp(),
+          backup: isBackedUp
+            ? {
+                ...data.backup,
+                appRevision: revision,
+                appName: options.appName,
+              }
+            : {
+                revision: data.revision,
+                chunkCount: data.chunkCount,
+                imageIds: data.imageIds,
+                appName: options.appName,
+                appRevision: revision,
+                createdAt: serverTimestamp(),
+              },
+        });
+        setChunks(transaction, ref, chunks, revision);
+        for (let index = chunks.length; index < data.chunkCount; index++) {
+          transaction.delete(chunkRef(ref, index));
+        }
+        if (!isBackedUp) {
+          setChunks(transaction, ref, backupChunks, data.revision, "backup");
+          const previousCount = data.backup?.chunkCount ?? 0;
+          for (let index = data.chunkCount; index < previousCount; index++) {
+            transaction.delete(chunkRef(ref, index, "backup"));
+          }
+        }
+      });
+    },
+
+    /** The version from before AI apps changed it. */
+    async loadBackup(id: string, revision: number): Promise<string> {
+      const chunks = await readChunks(doc(drawingsRef, id), "backup");
+      if (
+        !chunks.length ||
+        chunks.some((chunk) => chunk.revision !== revision)
+      ) {
+        throw new Error("The earlier version isn't there anymore");
+      }
+      return unpackScene(chunks.map((chunk) => chunk.bytes));
+    },
+
+    /** Forgets that version, unless it's been replaced by a newer one. */
+    clearBackup: (id: string, revision: number) =>
+      runTransaction(db, async (transaction) => {
+        const ref = doc(drawingsRef, id);
+        const backup = (await transaction.get(ref)).data()?.backup;
+        if (backup?.revision !== revision) {
+          return;
+        }
+        transaction.update(ref, { backup: deleteField() });
+        for (let index = 0; index < backup.chunkCount; index++) {
+          transaction.delete(chunkRef(ref, index, "backup"));
+        }
+      }),
+
+    async createConnection(name: string, host: string) {
+      const ref = doc(connectionsRef);
+      await write((transaction) => {
+        transaction.set(ref, {
+          name,
+          host,
+          generation: 0,
+          createdAt: serverTimestamp(),
+          lastUsedAt: serverTimestamp(),
+        });
+      });
+      return ref.id;
+    },
+
+    /** Whether the app still has access. */
+    async useConnection(id: string): Promise<boolean> {
+      const ref = doc(connectionsRef, id);
+      const data = (await getDocFromServer(ref)).data();
+      if (!data) {
+        return false;
+      }
+      if (Date.now() - toMillis(data.lastUsedAt) > LAST_USED_PRECISION_MS) {
+        await write((transaction) => {
+          transaction.update(ref, { lastUsedAt: serverTimestamp() });
+        });
+      }
+      return true;
+    },
+
+    /**
+     * Exchanges the code (generation 0) or refresh token of a generation for
+     * the next one, which it returns with the app's name. `null` if the app has no access, or the
+     * token was exchanged before; an app whose answer got lost may use its
+     * latest refresh token once more.
+     */
+    renewConnection: (id: string, generation: number) =>
+      runTransaction(
+        db,
+        async (
+          transaction,
+        ): Promise<{
+          generation: number;
+          name: string;
+        } | null> => {
+          const ref = doc(connectionsRef, id);
+          const data = (await transaction.get(ref)).data();
+          if (!data) {
+            return null;
+          }
+          if (data.generation === generation) {
+            transaction.update(ref, {
+              generation: generation + 1,
+              lastUsedAt: serverTimestamp(),
+            });
+            return { generation: generation + 1, name: data.name };
+          }
+          if (generation > 0 && data.generation === generation + 1) {
+            return { generation: data.generation, name: data.name };
+          }
+          // someone else has a copy of it
+          transaction.delete(ref);
+          return null;
+        },
+      ),
+
+    deleteConnection: (id: string) =>
+      write((transaction) => {
+        transaction.delete(doc(connectionsRef, id));
+      }),
+
     async saveImage(image: BinaryFileData) {
       const ref = doc(imagesRef, image.id);
       const chunks = splitBytes(dataURLToBytes(image.dataURL));
@@ -431,13 +674,16 @@ export const createStore = (db: Firestore, uid: string) => {
     },
 
     async deleteEverything() {
-      const [drawings, images, folders] = await Promise.all([
+      const [drawings, images, folders, connections] = await Promise.all([
         getDocsFromServer(drawingsRef),
         getDocsFromServer(imagesRef),
         getDocsFromServer(foldersRef),
+        getDocsFromServer(connectionsRef),
       ]);
       await deleteRefs([
-        ...drawings.docs.flatMap((item) => getDrawingRefs(item.id)),
+        // first, so that no app adds anything meanwhile
+        ...connections.docs.map((item) => item.ref),
+        ...drawings.docs.flatMap((item) => getDrawingRefs(toDrawing(item))),
         ...images.docs.flatMap((item) =>
           getImageRefs(item.id, item.data().chunkCount),
         ),
