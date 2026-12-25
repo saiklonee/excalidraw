@@ -19,8 +19,6 @@ import {
   writeBatch,
 } from "firebase/firestore";
 
-import type { Firestore } from "firebase/firestore";
-
 import {
   connectDatabase,
   connectFirestore,
@@ -30,6 +28,8 @@ import {
   newAnonymousUid,
   newUid,
 } from "./emulator";
+
+import type { Firestore } from "firebase/firestore";
 
 const denied = { code: "permission-denied" };
 

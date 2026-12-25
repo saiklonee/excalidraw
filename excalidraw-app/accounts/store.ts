@@ -1,5 +1,6 @@
 /**
- * Reads and writes one account's folders, drawings and images in Firestore.
+ * Reads and writes the folders, drawings and images of an account, or of a team,
+ * in Firestore. A team's are below `teams/{id}` instead of `users/{uid}`.
  *
  *     users/{uid}                         display name
  *     users/{uid}/folders/{id}
@@ -9,11 +10,15 @@
  *     users/{uid}/drawings/{id}/beforeSharing/n
  *                                         how it was before others could edit it
  *     users/{uid}/drawings/{id}/images    of a shared drawing, like those below
+ *     users/{uid}/drawings/{id}/comments/{id}
+ *                                         see comments/commentStore.ts
  *     users/{uid}/images/{id}             type
  *     users/{uid}/images/{id}/chunks/n    the image itself
  *     users/{uid}/library/main            the shape library's revision
  *     users/{uid}/library/main/chunks/n   the library itself
  *     users/{uid}/connections/{id}        an AI app that has access
+ *     users/{uid}/seenComments/{id}       when a drawing's comments were seen
+ *     users/{uid}/teams/{id}              the teams they're in, see teams.ts
  *
  * All writes are transactions, even those that read nothing: a plain write
  * made offline would never settle, while a transaction fails.
@@ -51,7 +56,14 @@ import type {
   Transaction,
 } from "firebase/firestore";
 
-import type { Connection, Drawing, Folder, ParentId, Share } from "./types";
+import type {
+  Connection,
+  Drawing,
+  Folder,
+  ParentId,
+  Share,
+  SpaceType,
+} from "./types";
 
 type ItemType = "folder" | "drawing";
 type ChunksName = "chunks" | "backup" | "beforeSharing";
@@ -137,6 +149,8 @@ const toDrawing = (snapshot: DocumentSnapshot): Drawing => {
           createdAt: toMillis(data.beforeSharing.createdAt),
         }
       : null,
+    commentedAt: data.commentedAt ? toMillis(data.commentedAt) : null,
+    callURL: data.callURL ?? null,
   };
 };
 
@@ -169,13 +183,19 @@ const bytesToDataURL = (bytes: Uint8Array, mimeType: string) =>
 
 export type AccountStore = ReturnType<typeof createStore>;
 
-export const createStore = (db: Firestore, uid: string) => {
-  const userRef = doc(db, "users", uid);
-  const foldersRef = collection(userRef, "folders");
-  const drawingsRef = collection(userRef, "drawings");
-  const imagesRef = collection(userRef, "images");
-  const connectionsRef = collection(userRef, "connections");
-  const libraryRef = doc(userRef, "library", "main");
+/** `id` is the account's or the team's. */
+export const createStore = (
+  db: Firestore,
+  id: string,
+  space: SpaceType = "users",
+) => {
+  const spaceRef = doc(db, space, id);
+  const foldersRef = collection(spaceRef, "folders");
+  const drawingsRef = collection(spaceRef, "drawings");
+  const imagesRef = collection(spaceRef, "images");
+  const connectionsRef = collection(spaceRef, "connections");
+  const libraryRef = doc(spaceRef, "library", "main");
+  const seenCommentsRef = collection(spaceRef, "seenComments");
 
   const write = (update: (transaction: Transaction) => void) =>
     runTransaction(db, async (transaction) => update(transaction));
@@ -249,8 +269,12 @@ export const createStore = (db: Firestore, uid: string) => {
   const getDrawingRefs = async ({ id, backup, beforeSharing }: Drawing) => {
     const ref = doc(drawingsRef, id);
     // there also once it isn't shared anymore
-    const images = await getDocsFromServer(collection(ref, "images"));
+    const [images, comments] = await Promise.all([
+      getDocsFromServer(collection(ref, "images")),
+      getDocsFromServer(collection(ref, "comments")),
+    ]);
     return [
+      ...comments.docs.map((comment) => comment.ref),
       ...images.docs.flatMap((image) =>
         getImageRefs(image.ref, image.data().chunkCount),
       ),
@@ -436,19 +460,20 @@ export const createStore = (db: Firestore, uid: string) => {
   };
 
   return {
-    uid,
+    id,
+    space,
 
     async getDisplayName(): Promise<string | null> {
-      const snapshot = await getDocFromServer(userRef);
+      const snapshot = await getDocFromServer(spaceRef);
       return snapshot.data()?.displayName ?? null;
     },
 
     setDisplayName: (displayName: string) =>
       runTransaction(db, async (transaction) => {
         const data: DocumentData | undefined = (
-          await transaction.get(userRef)
+          await transaction.get(spaceRef)
         ).data();
-        transaction.set(userRef, {
+        transaction.set(spaceRef, {
           displayName,
           createdAt: data?.createdAt ?? serverTimestamp(),
         });
@@ -864,6 +889,34 @@ export const createStore = (db: Firestore, uid: string) => {
       }
     },
 
+    /** `null` for none. */
+    setCallURL: (id: string, callURL: string | null) =>
+      write((transaction) => {
+        transaction.update(doc(drawingsRef, id), {
+          callURL: callURL ?? deleteField(),
+        });
+      }),
+
+    /** When this account last saw the comments of drawings, by their id. */
+    watchSeenComments: (
+      onSeen: (seenAt: ReadonlyMap<string, number>) => void,
+      onError: (error: Error) => void,
+    ) =>
+      watch(
+        seenCommentsRef,
+        (snapshot) => [snapshot.id, toMillis(snapshot.data()!.seenAt)] as const,
+        (seen) => onSeen(new Map(seen)),
+        onError,
+      ),
+
+    /** Now, that is. */
+    setCommentsSeen: (drawingId: string) =>
+      write((transaction) => {
+        transaction.set(doc(seenCommentsRef, drawingId), {
+          seenAt: serverTimestamp(),
+        });
+      }),
+
     /** Forgets that version, unless it's been replaced by a newer one. */
     clearBackup: (id: string, revision: number) =>
       runTransaction(db, async (transaction) => {
@@ -964,12 +1017,14 @@ export const createStore = (db: Firestore, uid: string) => {
       loadImageFrom(imageRef(id, drawingId), id),
 
     async deleteEverything() {
-      const [drawings, images, folders, connections] = await Promise.all([
-        getDocsFromServer(drawingsRef),
-        getDocsFromServer(imagesRef),
-        getDocsFromServer(foldersRef),
-        getDocsFromServer(connectionsRef),
-      ]);
+      const [drawings, images, folders, connections, seenComments] =
+        await Promise.all([
+          getDocsFromServer(drawingsRef),
+          getDocsFromServer(imagesRef),
+          getDocsFromServer(foldersRef),
+          getDocsFromServer(connectionsRef),
+          getDocsFromServer(seenCommentsRef),
+        ]);
       await deleteRefs([
         // first, so that no app adds anything meanwhile
         ...connections.docs.map((item) => item.ref),
@@ -982,11 +1037,12 @@ export const createStore = (db: Firestore, uid: string) => {
           getImageRefs(item.ref, item.data().chunkCount),
         ),
         ...folders.docs.map((item) => item.ref),
+        ...seenComments.docs.map((item) => item.ref),
         ...Array.from({ length: MAX_SCENE_CHUNKS }, (_, index) =>
           chunkRef(libraryRef, index),
         ),
         libraryRef,
-        userRef,
+        spaceRef,
       ]);
     },
   };

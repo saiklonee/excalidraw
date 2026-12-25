@@ -412,6 +412,16 @@
   }
 }
 
+.accounts-item__new {
+  margin-inline-end: 0.5rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 1rem;
+  background: var(--accounts-primary);
+  color: var(--accounts-on-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
 .accounts-item__link[href*="folder="] svg,
 .accounts-item__icon--folder svg {
   fill: var(--accounts-folder);
@@ -731,6 +741,12 @@
     &:hover {
       background: var(--color-primary-darker);
     }
+  }
+
+  a#{&}__call {
+    color: var(--text-primary-color);
+    font-weight: 600;
+    text-decoration: none;
   }
 
   &__status {

@@ -33,9 +33,40 @@ export type Drawing = {
   backup: Backup | null;
   /** the version from before others could edit it */
   beforeSharing: KeptVersion | null;
+  /** when the last comment was written */
+  commentedAt: number | null;
+  /** where those who have it open can talk */
+  callURL: string | null;
 };
 
-export type Share = "view" | "edit";
+/** each can do what those before it can */
+export type Share = "view" | "comment" | "edit";
+
+export type Comment = {
+  id: string;
+  /** the comment with the pin that it replies to, `null` if it's that one */
+  threadId: string | null;
+  authorId: string;
+  authorName: string;
+  /** empty if it was deleted, but has replies */
+  text: string;
+  createdAt: number;
+  editedAt: number | null;
+  /** of those with a pin */
+  pin: Pin | null;
+  isResolved: boolean;
+};
+
+export type Pin = {
+  /** on the canvas */
+  x: number;
+  y: number;
+  /** The shape it's on, and where: 0 is its left or top, 1 the other side. */
+  element: { id: string; x: number; y: number } | null;
+};
+
+/** Where drawings are: in an account, or in a team. */
+export type SpaceType = "users" | "teams";
 
 export type KeptVersion = {
   /** the drawing's revision it's a copy of */

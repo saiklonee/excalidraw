@@ -16,10 +16,15 @@ const load = async () => {
 export const setLiveAccess = async (
   uid: string,
   drawingId: string,
-  access: Share | null,
+  share: Share | null,
 ) => {
   const live = await load();
-  await live.setLiveAccess(live.database, uid, drawingId, access);
+  await live.setLiveAccess(
+    live.database,
+    uid,
+    drawingId,
+    share && live.getLiveAccess(share),
+  );
 };
 
 export const removeAllLive = async (uid: string) => {
@@ -31,7 +36,10 @@ export const removeAllLive = async (uid: string) => {
  * Until it's loaded, and if that fails, it's as if there was no connection.
  */
 export const openChannel = (
-  options: {
+  {
+    share,
+    ...options
+  }: {
     uid: string;
     drawingId: string;
     isOwner: boolean;
@@ -51,7 +59,7 @@ export const openChannel = (
       if (!isClosed) {
         channel = live.openChannel(
           live.database,
-          { ...options, member, memberId },
+          { ...options, access: live.getLiveAccess(share), member, memberId },
           handlers,
         );
         if (isPaused) {

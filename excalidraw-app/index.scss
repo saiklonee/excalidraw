@@ -51,3 +51,12 @@
     }
   }
 }
+
+// they don't fit next to each other there. Their titles are still read out
+@media (max-width: 1500px) {
+  .excalidraw
+    :is(.icon-panel__trigger, .slides-panel__trigger, .comments-panel__trigger)
+    .sidebar-trigger__label {
+    display: none;
+  }
+}

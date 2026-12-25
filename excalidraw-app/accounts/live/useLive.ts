@@ -178,7 +178,7 @@ export const useLive = (options: LiveOptions) => {
       openChannel: (handlers) =>
         openChannel(
           {
-            uid: store.uid,
+            uid: store.id,
             drawingId,
             isOwner,
             share,

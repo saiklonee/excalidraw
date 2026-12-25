@@ -28,6 +28,13 @@ import type { Database, DataSnapshot } from "firebase/database";
 
 import type { Share } from "../types";
 
+/** what database.rules.json knows */
+export type LiveAccess = "view" | "edit";
+
+/** Comments aren't here, so those who can add some only watch. */
+export const getLiveAccess = (share: Share): LiveAccess =>
+  share === "edit" ? "edit" : "view";
+
 /** An element that isn't in the saved drawing yet. */
 export type LiveEntry = {
   version: number;
@@ -128,7 +135,7 @@ export const setLiveAccess = (
   database: Database,
   uid: string,
   drawingId: string,
-  access: Share | null,
+  access: LiveAccess | null,
 ): Promise<void> => {
   const disconnect = connect(database);
   const path = getPath(uid, drawingId);
@@ -151,7 +158,7 @@ export const openChannel = (
     uid,
     drawingId,
     isOwner,
-    share,
+    access: ownAccess,
     memberId,
     member: initialMember,
   }: {
@@ -159,7 +166,7 @@ export const openChannel = (
     drawingId: string;
     memberId: string;
     isOwner: boolean;
-    share: Share;
+    access: LiveAccess;
     member: { name: string; canEdit: boolean };
   },
   handlers: LiveHandlers,
@@ -263,8 +270,8 @@ export const openChannel = (
     try {
       // answered after what's listened to has arrived
       const access = await get(at("access"));
-      if (isOwner && access.val() !== share) {
-        await set(at("access"), share);
+      if (isOwner && access.val() !== ownAccess) {
+        await set(at("access"), ownAccess);
       }
     } catch {
       // the listeners are cancelled as well

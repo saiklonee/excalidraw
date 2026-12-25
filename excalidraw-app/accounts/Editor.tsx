@@ -50,6 +50,8 @@ import { Icons, ICONS_SIDEBAR, iconsIcon } from "../icons/IconPanel";
 import { Slides, SLIDES_SIDEBAR, slidesIcon } from "../slides/SlidesPanel";
 import { usePresentation } from "../slides/usePresentation";
 
+import { CommentsMenuItem, CommentsUI } from "./comments/CommentsUI";
+import { useComments } from "./comments/useComments";
 import { isSharingEnabled } from "./config";
 import { LibraryOffer, useLibraryOffer } from "./LibraryOffer";
 import { setLiveAccess } from "./live/connect";
@@ -216,6 +218,8 @@ export const Editor = (props: EditorProps) => {
     ? loaded.share
     : null;
   const canEdit = isOwner || share === "edit";
+  const canComment = isOwner || share === "edit" || share === "comment";
+  const callURL = isLatest && share ? latest.callURL : null;
   /** also while sharing is being turned on */
   const isSharedRef = useRef(share !== null);
   isSharedRef.current ||= share !== null;
@@ -450,7 +454,7 @@ export const Editor = (props: EditorProps) => {
           migrationAdapter: LibraryLocalStorageMigrationAdapter,
         }),
   });
-  const libraryOffer = useLibraryOffer(isOwner ? store.uid : null);
+  const libraryOffer = useLibraryOffer(isOwner ? store.id : null);
 
   useEffect(() => {
     if (excalidrawAPI && loaded.accountImageIds.length) {
@@ -571,6 +575,15 @@ export const Editor = (props: EditorProps) => {
     applyScene,
     setSynced,
   ]);
+
+  const comments = useComments({
+    store,
+    drawingId: drawing.id,
+    isOn: canComment,
+    authorName: memberName,
+    commentedAt: isLatest ? latest.commentedAt : null,
+    seenStore: isOwner ? store : null,
+  });
 
   const containerRef = useRef<HTMLDivElement>(null);
   const { isPresenting, present, presentation } = usePresentation(
@@ -698,15 +711,15 @@ export const Editor = (props: EditorProps) => {
       return;
     }
     if (newShare) {
-      if (newShare === "view" && share === "edit") {
+      if (newShare !== "edit" && share === "edit") {
         // first where others could still change something
-        await setLiveAccess(store.uid, drawing.id, newShare);
+        await setLiveAccess(store.id, drawing.id, newShare);
       }
       isSharedRef.current = true;
       await saver.flush();
       await store.setShare(drawing.id, newShare);
       // connecting does it as well, but the owner may leave before that
-      await setLiveAccess(store.uid, drawing.id, newShare).catch(console.error);
+      await setLiveAccess(store.id, drawing.id, newShare).catch(console.error);
       return;
     }
     // what others did last has to be in the account before they're shut out
@@ -718,7 +731,7 @@ export const Editor = (props: EditorProps) => {
     }
     // Without a connection to it, sharing can still be turned off: nobody then
     // takes over what's changed there, and the saved drawing is closed.
-    await setLiveAccess(store.uid, drawing.id, null).catch(console.error);
+    await setLiveAccess(store.id, drawing.id, null).catch(console.error);
     await store.setShare(drawing.id, null);
     isSharedRef.current = false;
   };
@@ -758,7 +771,7 @@ export const Editor = (props: EditorProps) => {
 
   const url = isOwner
     ? getEditURL(drawing.id)
-    : getSharedURL(store.uid, drawing.id);
+    : getSharedURL(store.id, drawing.id);
   const backup = isOwner && isLatest ? latest.backup : null;
   const isTrashed = isOwner && isLatest && latest.trashedAt !== null;
   const shownBackup = backup?.revision !== handledBackup ? backup : null;
@@ -836,9 +849,26 @@ export const Editor = (props: EditorProps) => {
           </Region.Item>
           <Region.Item priority={10}>
             <span className="accounts-editor__status" role="status">
-              {canEdit ? STATUS_LABELS[status.type] : "View only"}
+              {canEdit
+                ? STATUS_LABELS[status.type]
+                : canComment
+                ? "View and comment"
+                : "View only"}
             </span>
           </Region.Item>
+          {callURL && (
+            <Region.Item priority={15}>
+              <a
+                className="accounts-editor__button accounts-editor__call"
+                href={callURL}
+                title={new URL(callURL).hostname}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Join call
+              </a>
+            </Region.Item>
+          )}
           {isOwner && isSharingEnabled && (
             <Region.Item mobile="hide" priority={20}>
               <button
@@ -852,6 +882,14 @@ export const Editor = (props: EditorProps) => {
           )}
         </Region>
         {excalidrawAPI && canEdit && <Icons excalidrawAPI={excalidrawAPI} />}
+        {excalidrawAPI && canComment && (
+          <CommentsUI
+            excalidrawAPI={excalidrawAPI}
+            comments={comments}
+            ownerId={store.space === "users" ? store.id : null}
+            canModerate={isOwner}
+          />
+        )}
         {excalidrawAPI && (
           <Slides
             excalidrawAPI={excalidrawAPI}
@@ -863,7 +901,7 @@ export const Editor = (props: EditorProps) => {
                 ? {
                     url: share
                       ? `${window.location.origin}${getPresentationURL(
-                          store.uid,
+                          store.id,
                           drawing.id,
                         )}`
                       : null,
@@ -918,6 +956,9 @@ export const Editor = (props: EditorProps) => {
             >
               Icons
             </MainMenu.Item>
+          )}
+          {excalidrawAPI && canComment && (
+            <CommentsMenuItem excalidrawAPI={excalidrawAPI} />
           )}
           <MainMenu.Item
             icon={slidesIcon}
@@ -1093,10 +1134,12 @@ export const Editor = (props: EditorProps) => {
         <ShareModal
           share={share}
           link={`${window.location.origin}${getSharedURL(
-            store.uid,
+            store.id,
             drawing.id,
           )}`}
           beforeSharing={isLatest ? latest.beforeSharing : null}
+          callURL={callURL}
+          onCallURLChange={(callURL) => store.setCallURL(drawing.id, callURL)}
           onShareChange={changeShare}
           onGoBack={async (version) => {
             goBackTo(

@@ -9,6 +9,7 @@ import {
   GoogleAuthProvider,
   onAuthStateChanged,
   reauthenticateWithPopup,
+  signInAnonymously,
   signInWithPopup,
   signOut,
 } from "firebase/auth";
@@ -34,8 +35,27 @@ if (import.meta.env.VITE_APP_ACCOUNTS_EMULATOR === "true") {
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: "select_account" });
 
+/** Those who commented without an account aren't signed in. */
 export const watchUser = (onUser: (user: User | null) => void) =>
-  onAuthStateChanged(auth, onUser);
+  onAuthStateChanged(auth, (user) => onUser(user?.isAnonymous ? null : user));
+
+/**
+ * Who comments are by: an account, or what `identify` gave someone without one.
+ * This browser then remembers it.
+ */
+export const watchAuthorId = (onAuthorId: (id: string | null) => void) =>
+  onAuthStateChanged(auth, (user) => onAuthorId(user?.uid ?? null));
+
+/** Nobody notices: it's only so that they can change their own comments. */
+export const identify = async (): Promise<string> => {
+  await auth.authStateReady();
+  return (auth.currentUser ?? (await signInAnonymously(auth)).user).uid;
+};
+
+/** The site's owner hasn't turned it on in Firebase. */
+export const isIdentifyingOff = (error: any) =>
+  error?.code === "auth/admin-restricted-operation" ||
+  error?.code === "auth/operation-not-allowed";
 
 export const signInWithGoogle = () => signInWithPopup(auth, provider);
 

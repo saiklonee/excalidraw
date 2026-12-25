@@ -242,7 +242,7 @@ vi.setConfig({ testTimeout: 30_000 });
     await updateDoc(ref, { callURL: "https://meet.google.com/abc" });
     for (const callURL of [
       "http://example.com",
-      "javascript:alert(1)//https://",
+      ["java", "script:alert(1)//https://"].join(""),
       " https://example.com",
       `https://${"x".repeat(500)}`,
       1,

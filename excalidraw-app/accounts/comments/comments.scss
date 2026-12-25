@@ -1,0 +1,432 @@
+.excalidraw {
+  // above the canvas, below the editor's controls
+  .comments-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    overflow: hidden;
+    pointer-events: none;
+
+    &__surface {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: crosshair;
+      pointer-events: auto;
+
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: -2px;
+      }
+    }
+  }
+
+  .comment-pin {
+    position: absolute;
+    // the corner is what points at the place
+    top: -2rem;
+    left: 0;
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    border: 2px solid #fff;
+    border-radius: 50% 50% 50% 0;
+    background: hsl(var(--comment-hue, 244) 55% 42%);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 30%);
+    color: #fff;
+    font-family: Assistant, system-ui, sans-serif;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    pointer-events: auto;
+
+    &:hover,
+    &--open {
+      z-index: 1;
+      box-shadow: 0 0 0 3px var(--color-primary);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--color-primary);
+      outline-offset: 2px;
+    }
+
+    &--resolved {
+      background: #6b6b76;
+    }
+
+    &--new {
+      pointer-events: none;
+    }
+
+    &__count {
+      position: absolute;
+      top: -0.5rem;
+      right: -0.625rem;
+      min-width: 1.125rem;
+      padding: 0.1875rem 0.25rem;
+      border-radius: 0.625rem;
+      background: #fff;
+      box-shadow: 0 1px 3px rgb(0 0 0 / 35%);
+      color: #1b1b1f;
+      font-size: 0.6875rem;
+    }
+  }
+
+  .comments-hint {
+    position: absolute;
+    top: 4.5rem;
+    left: 50%;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.375rem 0.375rem 0.375rem 0.875rem;
+    border-radius: var(--border-radius-lg);
+    background: #1b1b1f;
+    color: #fff;
+    font-size: 0.875rem;
+    white-space: nowrap;
+    transform: translateX(-50%);
+
+    p {
+      margin: 0;
+    }
+
+    button {
+      min-height: 2rem;
+      padding: 0 0.75rem;
+      border: 0;
+      border-radius: var(--border-radius-md);
+      background: rgb(255 255 255 / 16%);
+      color: inherit;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  }
+
+  .comment-thread {
+    position: absolute;
+    z-index: 6;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    overflow: hidden;
+    border: 1px solid var(--accounts-line);
+    border-radius: 0.75rem;
+    background: var(--accounts-bg);
+    box-shadow: 0 0.25rem 1.25rem rgb(27 27 31 / 20%);
+    color: var(--accounts-text);
+    font-family: Assistant, system-ui, sans-serif;
+    font-size: 0.9375rem;
+    line-height: 1.4;
+
+    ul {
+      flex: 0 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.875rem;
+      min-height: 0;
+      margin: 0;
+      padding: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      list-style: none;
+    }
+
+    p {
+      margin: 0;
+    }
+
+    button:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--accounts-primary);
+      outline-offset: 1px;
+    }
+
+    &__header {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 0.25rem;
+
+      h2 {
+        flex: 1;
+        margin: 0;
+        font-size: 0.9375rem;
+        font-weight: 700;
+      }
+
+      svg {
+        width: 1rem;
+        height: 1rem;
+      }
+    }
+
+    &__resolve,
+    &__close {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      min-height: 2rem;
+      padding: 0 0.5rem;
+      border: 0;
+      border-radius: 0.375rem;
+      background: none;
+      color: inherit;
+      font: inherit;
+      font-size: 0.875rem;
+      cursor: pointer;
+
+      &:hover {
+        background: var(--accounts-hover);
+      }
+    }
+
+    &__resolve--resolved svg {
+      display: none;
+    }
+  }
+
+  .comment {
+    &__header {
+      display: flex;
+      align-items: baseline;
+      gap: 0.5rem;
+
+      strong {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      time {
+        flex: none;
+        margin-inline-start: auto;
+        color: var(--accounts-muted);
+        font-size: 0.8125rem;
+      }
+    }
+
+    &__owner {
+      flex: none;
+      padding: 0 0.375rem;
+      border-radius: 0.25rem;
+      background: var(--accounts-hover);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    > p {
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+
+    &--deleted {
+      color: var(--accounts-muted);
+      font-style: italic;
+    }
+
+    &__actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 0.75rem;
+
+      button {
+        max-width: 100%;
+        min-height: 1.75rem;
+        padding: 0;
+        overflow: hidden;
+        border: 0;
+        background: none;
+        color: var(--accounts-muted);
+        font: inherit;
+        font-size: 0.8125rem;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        cursor: pointer;
+
+        &:hover {
+          color: var(--accounts-text);
+          text-decoration: underline;
+        }
+      }
+    }
+  }
+
+  .comment-form {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 0.5rem;
+
+    textarea {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 0.5rem 0.625rem;
+      border: 1px solid var(--accounts-line);
+      border-radius: 0.5rem;
+      background: var(--accounts-bg);
+      color: inherit;
+      font: inherit;
+      // below 16px, iOS zooms in on focus
+      font-size: 1rem;
+      resize: none;
+    }
+
+    &__buttons {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.5rem;
+
+      span {
+        margin-inline-end: auto;
+        color: var(--accounts-muted);
+        font-size: 0.8125rem;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .accounts-button {
+        min-height: 2.25rem;
+      }
+    }
+  }
+
+  .comments-panel {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-height: 0;
+    padding: 0.75rem;
+    color: var(--text-primary-color);
+    font-size: 0.875rem;
+
+    p {
+      margin: 0;
+      line-height: 1.5;
+    }
+
+    button {
+      color: inherit;
+      font-family: inherit;
+      cursor: pointer;
+
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 1px;
+      }
+    }
+
+    ul {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 0.25rem;
+      min-height: 0;
+      margin: 0 -0.5rem;
+      padding: 0 0.25rem;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      list-style: none;
+    }
+
+    li button {
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      width: 100%;
+      padding: 0.5rem;
+      border: 0;
+      border-radius: var(--border-radius-lg);
+      background: transparent;
+      font-size: 0.875rem;
+      text-align: start;
+
+      &:hover {
+        background: var(--button-hover-bg);
+      }
+    }
+
+    &__heading {
+      margin: 0;
+      color: var(--text-primary-color);
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .comments-panel__add {
+      flex: none;
+      height: 2.5rem;
+      border: 0;
+      border-radius: var(--border-radius-lg);
+      background: var(--color-primary);
+      color: var(--color-surface-lowest);
+      font-size: 0.875rem;
+      font-weight: 600;
+
+      &:hover {
+        background: var(--color-primary-darker);
+      }
+    }
+
+    &__author {
+      display: flex;
+      gap: 0.5rem;
+      justify-content: space-between;
+    }
+
+    &__author time,
+    &__detail {
+      opacity: 0.75;
+      font-size: 0.8125rem;
+    }
+
+    &__detail:empty {
+      display: none;
+    }
+
+    &__text {
+      display: -webkit-box;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+
+    &__resolved {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 0.5rem;
+      min-height: 2rem;
+      cursor: pointer;
+
+      input {
+        width: 1rem;
+        height: 1rem;
+        margin: 0;
+        accent-color: var(--color-primary);
+      }
+    }
+  }
+}
+
+.is-presenting {
+  .comments-layer,
+  .comment-thread,
+  .comments-hint {
+    display: none;
+  }
+}

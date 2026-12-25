@@ -5,7 +5,8 @@ import { DotsHorizontalIcon } from "@excalidraw/excalidraw/components/icons";
 import type { Theme } from "@excalidraw/element/types";
 
 import { isSharingEnabled, WHITEBOARD_URL } from "./config";
-import { signOutUser } from "./firebaseAccounts";
+import { createCommentStore } from "./comments/commentStore";
+import { db, signOutUser } from "./firebaseAccounts";
 import { setLiveAccess } from "./live/connect";
 import { DrawingIcon, FolderIcon, formatTime, pluralize } from "./items";
 import { LibraryOffer, useLibraryOffer } from "./LibraryOffer";
@@ -230,6 +231,61 @@ const useItems = (store: AccountStore) => {
   };
 };
 
+/** How many comments each drawing has that this account hasn't seen. */
+const useNewComments = (
+  store: AccountStore,
+  seenStore: AccountStore,
+  drawings: readonly Drawing[] | null,
+) => {
+  const [seenAt, setSeenAt] = useState<ReadonlyMap<string, number> | null>(
+    null,
+  );
+  /** by drawing, and what it was counted for */
+  const [counts, setCounts] = useState<
+    ReadonlyMap<string, { key: string; count: number }>
+  >(new Map());
+  const requestedRef = useRef(new Set<string>());
+
+  useEffect(
+    () => seenStore.watchSeenComments(setSeenAt, console.error),
+    [seenStore],
+  );
+
+  const getKey = ({ id, commentedAt }: Drawing) =>
+    `${id} ${commentedAt} ${seenAt?.get(id) ?? 0}`;
+  const isNew = ({ id, commentedAt }: Drawing) =>
+    seenAt !== null &&
+    commentedAt !== null &&
+    commentedAt > (seenAt.get(id) ?? 0);
+
+  useEffect(() => {
+    for (const drawing of drawings ?? []) {
+      const { id } = drawing;
+      const key = getKey(drawing);
+      if (isNew(drawing) && !requestedRef.current.has(key)) {
+        requestedRef.current.add(key);
+        createCommentStore(db, { type: store.space, id: store.id }, id)
+          .count(seenAt?.get(id) ?? 0)
+          .then(
+            (count) =>
+              setCounts((counts) => new Map(counts).set(id, { key, count })),
+            (error) => {
+              requestedRef.current.delete(key);
+              console.error(error);
+            },
+          );
+      }
+    }
+  });
+
+  return (drawing: Drawing) => {
+    const counted = counts.get(drawing.id);
+    return isNew(drawing) && counted?.key === getKey(drawing)
+      ? counted.count
+      : 0;
+  };
+};
+
 type Message = { text: string; undo?: () => Promise<unknown> };
 
 /** Tells what was done. The trash has it as well, once this is gone. */
@@ -307,14 +363,14 @@ const useIsOnline = () => {
 
 const BrowserDrawingOffer = ({ store }: { store: AccountStore }) => {
   const [isOpen, setIsOpen] = useState(
-    () => !wasBrowserDrawingOffered(store.uid) && getBrowserDrawing() !== null,
+    () => !wasBrowserDrawingOffered(store.id) && getBrowserDrawing() !== null,
   );
   const { isBusy, error, run } = useAction();
   if (!isOpen) {
     return null;
   }
   const close = () => {
-    setBrowserDrawingOffered(store.uid);
+    setBrowserDrawingOffered(store.id);
     setIsOpen(false);
   };
   return (
@@ -393,12 +449,13 @@ export const Dashboard = ({
     [allFolders, allDrawings],
   );
   const isOnline = useIsOnline();
+  const getNewComments = useNewComments(store, store, drawings);
   const [modal, setModal] = useState<OpenModal | null>(null);
   const [unsavedIds, setUnsavedIds] = useState<string[]>([]);
   const [message, setMessage] = useState<Message | null>(null);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
-  const libraryOffer = useLibraryOffer(store.uid);
+  const libraryOffer = useLibraryOffer(store.id);
 
   useSearchShortcut(searchRef);
 
@@ -464,7 +521,7 @@ export const Dashboard = ({
           .filter(({ share }) => share)
           .map(({ id }) =>
             // no reason not to delete the drawing: it's all that others load
-            setLiveAccess(store.uid, id, null).catch(console.error),
+            setLiveAccess(store.id, id, null).catch(console.error),
           ),
       );
     }
@@ -719,6 +776,11 @@ export const Dashboard = ({
               <strong>Not saved yet</strong>
             ) : (
               <>
+                {getNewComments(drawing) > 0 && (
+                  <span className="accounts-item__new">
+                    {pluralize(getNewComments(drawing), "new comment")}
+                  </span>
+                )}
                 {drawing.share && "Shared · "}
                 <time dateTime={new Date(drawing.updatedAt).toISOString()}>
                   {formatTime(drawing.updatedAt)}
