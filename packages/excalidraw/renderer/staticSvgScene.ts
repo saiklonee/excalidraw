@@ -29,6 +29,7 @@ import { getLineHeightInPx } from "@excalidraw/element";
 import {
   isArrowElement,
   isIframeLikeElement,
+  isImageWithOwnColors,
   isInitializedImageElement,
   isTextElement,
 } from "@excalidraw/element";
@@ -673,7 +674,8 @@ const renderElementToSvg = (
 
         if (
           renderConfig.theme === THEME.DARK &&
-          fileData.mimeType === MIME_TYPES.svg
+          fileData.mimeType === MIME_TYPES.svg &&
+          !isImageWithOwnColors(element)
         ) {
           g.setAttribute("filter", DARK_THEME_FILTER);
         }

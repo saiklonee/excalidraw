@@ -46,6 +46,13 @@ export const isImageElement = <T extends ExcalidrawElement>(
   return !!element && element.type === "image";
 };
 
+/**
+ * Whether an SVG image looks right in both themes, such as a logo. Others have
+ * their colors changed in dark mode, as they're mostly black on nothing.
+ */
+export const isImageWithOwnColors = (element: ExcalidrawImageElement) =>
+  element.customData?.keepColors === true;
+
 export const isEmbeddableElement = <T extends ExcalidrawElement>(
   element: T | null | undefined,
 ): element is T & ExcalidrawEmbeddableElement => {

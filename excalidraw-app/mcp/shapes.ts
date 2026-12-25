@@ -24,20 +24,35 @@ import {
   updateBoundElements,
 } from "@excalidraw/element";
 import { pointFrom } from "@excalidraw/math";
-import { DEFAULT_ZOOM, randomId } from "@excalidraw/common";
+import { DEFAULT_FONT_SIZE, DEFAULT_ZOOM, randomId } from "@excalidraw/common";
 import { z } from "zod";
 
 import type { ExcalidrawElementSkeleton } from "@excalidraw/element";
 import type {
   ExcalidrawArrowElement,
   ExcalidrawElement,
+  ExcalidrawImageElement,
   ExcalidrawLinearElement,
+  ExcalidrawTextElement,
   NonDeleted,
   NonDeletedExcalidrawElement,
 } from "@excalidraw/element/types";
 import type { LocalPoint } from "@excalidraw/math";
 
+import {
+  getIconLabels,
+  getLabelPosition,
+  isIconElement,
+  isIconLabel,
+  LABEL_FONT_SIZE,
+  newIconImage,
+  newIconLabel,
+  wrapLabel,
+} from "../icons/iconElements";
+
 import { textMetrics } from "./textMetrics";
+
+import type { IconImage } from "../icons/iconElements";
 
 // there's no canvas to measure text on
 setCustomTextMetricsProvider(textMetrics);
@@ -63,7 +78,7 @@ const styleFields = {
     .max(20000)
     .optional()
     .describe(
-      "The text of a text shape, or the label in a shape or on an arrow",
+      "The text of a text shape, the label in a shape or on an arrow, or the name below an icon",
     ),
   strokeColor: color.optional(),
   backgroundColor: color.optional(),
@@ -71,7 +86,12 @@ const styleFields = {
   strokeWidth: z.number().min(0.5).max(20).optional(),
   strokeStyle: z.enum(["solid", "dashed", "dotted"]).optional(),
   opacity: z.number().min(0).max(100).optional(),
-  fontSize: z.number().min(4).max(400).optional().describe("20 by default"),
+  fontSize: z
+    .number()
+    .min(4)
+    .max(400)
+    .optional()
+    .describe("20 by default, and 16 below icons"),
   points: z
     .array(z.tuple([coordinate, coordinate]))
     .min(2)
@@ -96,12 +116,20 @@ export const newShapeSchema = z.object({
     "text",
     "arrow",
     "line",
+    "icon",
   ]),
+  icon: z
+    .string()
+    .max(200)
+    .optional()
+    .describe('Icons: an id from find_icons, such as "aws/amazon-s3"'),
   x: coordinate.optional().describe("Left edge. Not for arrows and lines"),
   y: coordinate.optional().describe("Top edge. y grows downwards"),
   width: size
     .optional()
-    .describe("Fits the text if left out. For a text shape, where it wraps"),
+    .describe(
+      "Fits the text if left out. For a text shape, where it wraps. Icons are 80 by 80",
+    ),
   height: size.optional(),
   from: id.optional().describe("Arrows: id of the shape it starts at"),
   to: id.optional().describe("Arrows: id of the shape it points to"),
@@ -124,6 +152,11 @@ export type ShapeUpdate = z.infer<typeof shapeUpdateSchema>;
 
 type Arrow = NonDeleted<ExcalidrawArrowElement>;
 type End = "start" | "end";
+/** What icon shapes need, by the ids of the icons. */
+export type IconImages = ReadonlyMap<string, IconImage>;
+
+/** The name of an icon as it was before it was wrapped. */
+const toOneLine = (text: string) => text.replace(/\s*\n\s*/g, " ");
 
 const getArrowhead = (value: z.infer<typeof arrowhead> | undefined) =>
   value === "none" ? null : value;
@@ -188,7 +221,10 @@ const getScenePoints = (arrow: ExcalidrawLinearElement): [number, number][] =>
 class Editor {
   private scene: Scene;
 
-  constructor(elements: readonly ExcalidrawElement[]) {
+  constructor(
+    elements: readonly ExcalidrawElement[],
+    private images: IconImages,
+  ) {
     this.scene = new Scene(
       syncInvalidIndices(getNonDeletedElements(elements)),
       {
@@ -214,7 +250,12 @@ class Editor {
   /** A shape by the id apps know it by. Labels are part of their shape. */
   private find(shapeId: string) {
     const element = this.map.get(shapeId);
-    if (!element || isBoundToContainer(element)) {
+    if (
+      !element ||
+      isBoundToContainer(element) ||
+      (isIconLabel(element) &&
+        [...getIconLabels(this.getElements()).values()].includes(element))
+    ) {
       throw new ShapeError(`There's no shape with the id "${shapeId}".`);
     }
     return element;
@@ -297,6 +338,16 @@ class Editor {
     this.redrawLabel(arrow);
   }
 
+  private getLabel(element: NonDeletedExcalidrawElement) {
+    const label =
+      getBoundTextElement(element, this.map) ??
+      (isIconElement(element) &&
+        getIconLabels(this.getElements()).get(element.id));
+    return (label && this.map.get(label.id)) as
+      | NonDeleted<ExcalidrawTextElement>
+      | undefined;
+  }
+
   private redrawLabel(element: NonDeletedExcalidrawElement) {
     const label = getBoundTextElement(element, this.map);
     if (label) {
@@ -319,8 +370,15 @@ class Editor {
       );
     }
 
-    const skeletons = shapes.map((shape, index) =>
-      this.toSkeleton(shape, ids[index]),
+    const icons = new Map(
+      shapes.flatMap((shape, index) =>
+        shape.type === "icon"
+          ? [[ids[index], this.toIcon(shape, ids[index])] as const]
+          : [],
+      ),
+    );
+    const skeletons = shapes.flatMap((shape, index) =>
+      shape.type === "icon" ? [] : [this.toSkeleton(shape, ids[index])],
     );
     // new shapes go on top, in the order given, each followed by its label
     const created = convertToExcalidrawElements(skeletons, {
@@ -338,10 +396,12 @@ class Editor {
     );
     this.replace([
       ...this.scene.getElementsIncludingDeleted(),
-      ...ids.flatMap((shapeId) =>
-        [createdById.get(shapeId), labels.get(shapeId)].filter(
-          (element) => element !== undefined,
-        ),
+      ...ids.flatMap(
+        (shapeId) =>
+          icons.get(shapeId) ??
+          [createdById.get(shapeId), labels.get(shapeId)].filter(
+            (element) => element !== undefined,
+          ),
       ),
     ]);
 
@@ -363,6 +423,41 @@ class Editor {
       }
     });
     return ids;
+  }
+
+  /** Where a shape that isn't an arrow or line goes. */
+  private getPosition(shape: NewShape, name: string) {
+    if (shape.x === undefined || shape.y === undefined) {
+      throw new ShapeError(`${name} needs "x" and "y".`);
+    }
+    if (shape.from || shape.to || shape.points) {
+      throw new ShapeError(`${name} can't have "from", "to" or "points".`);
+    }
+    return { x: shape.x, y: shape.y };
+  }
+
+  /** An icon, and its name below it. */
+  private toIcon(
+    shape: NewShape,
+    shapeId: string,
+  ): NonDeletedExcalidrawElement[] {
+    const name = `The icon "${shapeId}"`;
+    const image = shape.icon && this.images.get(shape.icon);
+    if (!image) {
+      throw new ShapeError(`${name} needs "icon", an id from find_icons.`);
+    }
+    const element = newIconImage(image, {
+      id: shapeId,
+      ...this.getPosition(shape, name),
+      width: shape.width,
+      height: shape.height,
+      opacity: shape.opacity,
+      status: "saved",
+    });
+    const text = shape.text ?? image.icon.name;
+    return text.trim()
+      ? [element, newIconLabel(element, text, shape)]
+      : [element];
   }
 
   private toSkeleton(shape: NewShape, shapeId: string) {
@@ -403,13 +498,7 @@ class Editor {
       } as ExcalidrawElementSkeleton;
     }
 
-    if (shape.x === undefined || shape.y === undefined) {
-      throw new ShapeError(`${name} needs "x" and "y".`);
-    }
-    if (shape.from || shape.to || shape.points) {
-      throw new ShapeError(`${name} can't have "from", "to" or "points".`);
-    }
-    const position = { x: shape.x, y: shape.y };
+    const position = this.getPosition(shape, name);
     if (type === "text") {
       if (!text?.trim()) {
         throw new ShapeError(`${name} needs "text".`);
@@ -436,9 +525,12 @@ class Editor {
 
   update(update: ShapeUpdate) {
     const element = this.findUnlocked(update.id);
-    const style = getStyle(update);
-    this.scene.mutateElement(element, style);
-    const label = getBoundTextElement(element, this.map);
+    this.scene.mutateElement(element, {
+      ...getStyle(update),
+      // an icon keeps its own colors, and only its name takes this one
+      ...(isIconElement(element) && { strokeColor: element.strokeColor }),
+    });
+    const label = this.getLabel(element);
     if (label && update.strokeColor) {
       this.scene.mutateElement(label, { strokeColor: update.strokeColor });
     }
@@ -514,7 +606,15 @@ class Editor {
         `"${element.id}" is a ${element.type}, so it can't have "from", "to" or "points".`,
       );
     }
-    const { width, height } = update;
+    let { width, height } = update;
+    if (isIconElement(element) && (width || height)) {
+      // given one side, the other follows
+      const scale = width
+        ? width / element.width
+        : (height ?? element.height) / element.height;
+      width ??= element.width * scale;
+      height ??= element.height * scale;
+    }
     const dx = (update.x ?? element.x) - element.x;
     const dy = (update.y ?? element.y) - element.y;
     if (width !== undefined || height !== undefined) {
@@ -533,11 +633,19 @@ class Editor {
       if (isTextElement(element)) {
         redrawTextBoundingBox(element, null, this.scene);
       }
+      this.placeIconLabel(element);
     }
     if (dx || dy) {
       this.move(element, dx, dy);
     }
     this.redrawLabel(element);
+  }
+
+  private placeIconLabel(element: NonDeletedExcalidrawElement) {
+    const label = isIconElement(element) && this.getLabel(element);
+    if (label) {
+      this.scene.mutateElement(label, getLabelPosition(element, label));
+    }
   }
 
   private move(element: NonDeletedExcalidrawElement, dx: number, dy: number) {
@@ -546,7 +654,7 @@ class Editor {
           element,
           ...this.getElements().filter(({ frameId }) => frameId === element.id),
         ]
-      : [element, getBoundTextElement(element, this.map)];
+      : [element, this.getLabel(element)];
     for (const each of moved) {
       if (each) {
         this.scene.mutateElement(each, { x: each.x + dx, y: each.y + dy });
@@ -579,6 +687,10 @@ class Editor {
       }
       this.scene.mutateElement(element, changes);
       redrawTextBoundingBox(element, null, this.scene);
+      return;
+    }
+    if (isIconElement(element)) {
+      this.updateIconText(element, { text, fontSize });
       return;
     }
     const label = getBoundTextElement(element, this.map);
@@ -624,21 +736,62 @@ class Editor {
         { type: "text", id: newLabel.id },
       ],
     });
+    this.insertAfter(element, newLabel);
+    this.redrawLabel(this.find(element.id));
+  }
+
+  private insertAfter(
+    element: ExcalidrawElement,
+    added: NonDeletedExcalidrawElement,
+  ) {
     this.replace(
       this.scene
         .getElementsIncludingDeleted()
-        .flatMap((each) =>
-          each.id === element.id ? [each, newLabel] : [each],
-        ),
+        .flatMap((each) => (each.id === element.id ? [each, added] : [each])),
     );
-    this.redrawLabel(this.find(element.id));
+  }
+
+  private updateIconText(
+    element: NonDeleted<ExcalidrawImageElement>,
+    { text, fontSize }: Pick<ShapeUpdate, "text" | "fontSize">,
+  ) {
+    const label = this.getLabel(element);
+    if (text !== undefined && !text.trim()) {
+      if (label) {
+        this.delete([label]);
+      }
+      return;
+    }
+    if (label) {
+      const size = fontSize ?? label.fontSize;
+      const wrapped = wrapLabel(text ?? toOneLine(label.originalText), {
+        width: element.width,
+        fontSize: size,
+      });
+      this.scene.mutateElement(label, {
+        text: wrapped,
+        originalText: wrapped,
+        fontSize: size,
+      });
+      redrawTextBoundingBox(label, null, this.scene);
+      this.placeIconLabel(element);
+    } else if (text) {
+      // of its own, as the group it's in can have more in it
+      this.scene.mutateElement(element, {
+        groupIds: [randomId(), ...element.groupIds],
+      });
+      this.insertAfter(
+        element,
+        newIconLabel(element, text, { fontSize, opacity: element.opacity }),
+      );
+    }
   }
 
   remove(shapeIds: readonly string[]) {
     this.delete(
       shapeIds.flatMap((shapeId) => {
         const element = this.findUnlocked(shapeId);
-        const label = getBoundTextElement(element, this.map);
+        const label = this.getLabel(element);
         return label ? [element, label] : [element];
       }),
     );
@@ -659,8 +812,10 @@ class Editor {
   }
 }
 
-export const createElements = (shapes: readonly NewShape[]) =>
-  editElements([], { add: shapes });
+export const createElements = (
+  shapes: readonly NewShape[],
+  images?: IconImages,
+) => editElements([], { add: shapes }, images);
 
 /**
  * Applies an app's changes to a copy of the elements: all of them, or none if
@@ -673,8 +828,9 @@ export const editElements = (
     update?: readonly ShapeUpdate[];
     remove?: readonly string[];
   },
+  images: IconImages = new Map(),
 ) => {
-  const editor = new Editor(structuredClone(elements));
+  const editor = new Editor(structuredClone(elements), images);
   editor.remove([...new Set(changes.remove ?? [])]);
   // before the updates, which can attach arrows to new shapes
   const addedIds = editor.add(changes.add ?? []);
@@ -694,28 +850,39 @@ export const describeElements = (elements: readonly ExcalidrawElement[]) => {
   const map = new Map(
     getNonDeletedElements(elements).map((element) => [element.id, element]),
   );
+  const iconLabels = getIconLabels(map.values());
+  const iconLabelIds = new Set([...iconLabels.values()].map(({ id }) => id));
   return [...map.values()].flatMap((element) => {
     // labels are given with their shape
-    if (isTextElement(element) && getContainerElement(element, map as any)) {
+    if (
+      isTextElement(element) &&
+      (iconLabelIds.has(element.id) || getContainerElement(element, map as any))
+    ) {
       return [];
     }
+    const isIcon = isIconElement(element);
     const label = isTextElement(element)
       ? element
-      : getBoundTextElement(element, map as any);
+      : iconLabels.get(element.id) ?? getBoundTextElement(element, map as any);
     const text = isFrameLikeElement(element)
       ? element.name
+      : isIcon && label
+      ? toOneLine(label.originalText)
       : label?.originalText;
+    const defaultFontSize = isIcon ? LABEL_FONT_SIZE : DEFAULT_FONT_SIZE;
     const linear = isLinearElement(element) ? element : null;
     return [
       {
         id: element.id,
-        type: element.type,
+        type: isIcon ? "icon" : element.type,
+        ...(isIcon && { icon: element.customData?.icon }),
         x: Math.round(element.x),
         y: Math.round(element.y),
         width: Math.round(element.width),
         height: Math.round(element.height),
         ...(text && { text }),
-        ...(label && label.fontSize !== 20 && { fontSize: label.fontSize }),
+        ...(label &&
+          label.fontSize !== defaultFontSize && { fontSize: label.fontSize }),
         ...(linear?.startBinding && { from: linear.startBinding.elementId }),
         ...(linear?.endBinding && { to: linear.endBinding.elementId }),
         ...(linear && {
@@ -728,8 +895,12 @@ export const describeElements = (elements: readonly ExcalidrawElement[]) => {
         ...(element.locked && { locked: true }),
         ...Object.fromEntries(
           Object.entries(DEFAULT_STYLE).flatMap(([key, value]) => {
-            const actual = element[key as keyof typeof DEFAULT_STYLE];
-            return actual === value ? [] : [[key, actual]];
+            const actual = (
+              key === "strokeColor" && isIcon ? label : element
+            )?.[key as keyof typeof DEFAULT_STYLE];
+            return actual === value || actual === undefined
+              ? []
+              : [[key, actual]];
           }),
         ),
       },

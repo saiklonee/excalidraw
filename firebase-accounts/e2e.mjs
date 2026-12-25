@@ -164,6 +164,20 @@ const drawRectangle = async (page, x, y) => {
 };
 
 /** Copied through the clipboard, as the editor isn't exposed to the page. */
+/** One by clicking it, one by dragging it. Each has its name with it. */
+const addIcons = async (page) => {
+  await page.getByRole("button", { name: "Icons", exact: true }).click();
+  await page.getByLabel("Search icons").fill("s3");
+  await page.getByTitle("Amazon S3", { exact: true }).click();
+  await page.getByLabel("Search icons").fill("slack");
+  await page
+    .getByTitle("Slack", { exact: true })
+    .dragTo(page.locator("canvas.interactive"), {
+      targetPosition: { x: 400, y: 600 },
+    });
+  await page.waitForTimeout(1000);
+};
+
 const countElements = async (page) => {
   await page.locator("canvas.interactive").waitFor();
   await page.keyboard.press("Escape");
@@ -368,6 +382,16 @@ try {
     await context.close();
   });
 
+  await step("icons from the panel, while signed out", async () => {
+    const context = await newContext({ permissions });
+    const visitor = await context.newPage();
+    await visitor.goto(url);
+    await addIcons(visitor);
+    assert.equal(await countElements(visitor), 4);
+    await screenshot(visitor, "icons");
+    await context.close();
+  });
+
   await step("work done offline survives closing the tab", async () => {
     await page.goto(drawingURL);
     assert.equal(await countElements(page), 4);
@@ -532,6 +556,40 @@ try {
     await alice.setOffline(false);
     await ai.getByText("your version is now a separate file").waitFor();
     assert.equal(await countElements(ai), after + 1);
+
+    // icons, looked up and joined with arrows
+    const { found } = await app.call("find_icons", {
+      searches: ["user", "react", "api gateway", "lambda", "s3", "postgres"],
+    });
+    const iconIds = found.map(({ icons }) => icons[0].id);
+    assert.deepEqual(iconIds.slice(-2), ["aws/amazon-s3", "logos/postgresql"]);
+    const [user, site, gateway, lambda, s3, postgres] = iconIds;
+    const photos = await app.call("create_drawing", {
+      name: "How photos are stored",
+      shapes: [
+        { id: "user", type: "icon", icon: user, x: 0, y: 150 },
+        { id: "site", type: "icon", icon: site, x: 220, y: 150, text: "Site" },
+        { id: "gateway", type: "icon", icon: gateway, x: 440, y: 150 },
+        { id: "lambda", type: "icon", icon: lambda, x: 660, y: 150 },
+        { id: "s3", type: "icon", icon: s3, x: 940, y: 0, text: "Photos" },
+        { id: "db", type: "icon", icon: postgres, x: 940, y: 300 },
+        { type: "arrow", from: "user", to: "site" },
+        { type: "arrow", from: "site", to: "gateway" },
+        { type: "arrow", from: "gateway", to: "lambda" },
+        { type: "arrow", from: "lambda", to: "s3", text: "file" },
+        { type: "arrow", from: "lambda", to: "db", text: "details" },
+      ],
+    });
+    await ai.goto(photos.link);
+    const drawn = await countElements(ai);
+    await ai.waitForTimeout(1500);
+    await screenshot(ai, "ai-icons");
+    await addIcons(ai);
+    await waitForStatus(ai, "Saved");
+    await ai.reload();
+    assert.equal(await countElements(ai), drawn + 4);
+    await ai.waitForTimeout(1500);
+    await screenshot(ai, "icons-account");
 
     await ai.goto(`${url}/dashboard?view=settings`);
     await ai.getByText("How to connect Claude").click();

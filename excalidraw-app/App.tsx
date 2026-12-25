@@ -147,6 +147,7 @@ import { ExcalidrawPlusIframeExport } from "./ExcalidrawPlusIframeExport";
 import AccountsUnavailable from "./accounts/AccountsUnavailable";
 import { openAccountsPages } from "./accounts/config";
 import { fontProviders } from "./data/googleFonts";
+import { Icons, ICONS_SIDEBAR } from "./icons/IconPanel";
 
 import "./index.scss";
 
@@ -978,7 +979,11 @@ const ExcalidrawWrapper = () => {
             </Region.Item>
           </Region>
         )}
+        {excalidrawAPI && <Icons excalidrawAPI={excalidrawAPI} />}
         <AppMainMenu
+          onIconsOpen={() =>
+            excalidrawAPI?.toggleSidebar({ name: ICONS_SIDEBAR, force: true })
+          }
           onCollabDialogOpen={onCollabDialogOpen}
           isCollaborating={isCollaborating}
           isCollabEnabled={isCollabAvailable}

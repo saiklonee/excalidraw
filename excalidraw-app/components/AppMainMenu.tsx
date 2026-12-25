@@ -9,10 +9,12 @@ import type { Theme } from "@excalidraw/element/types";
 import { hasSignedInHint, isAccountsEnabled } from "../accounts/config";
 import { APP_ROUTES } from "../app_routes";
 import { LanguageList } from "../app-language/LanguageList";
+import { iconsIcon } from "../icons/IconPanel";
 
 import { saveDebugState } from "./DebugCanvas";
 
 export const AppMainMenu: React.FC<{
+  onIconsOpen: () => void;
   onCollabDialogOpen: () => any;
   isCollaborating: boolean;
   isCollabEnabled: boolean;
@@ -39,6 +41,9 @@ export const AppMainMenu: React.FC<{
           onSelect={() => props.onCollabDialogOpen()}
         />
       )}
+      <MainMenu.Item icon={iconsIcon} onSelect={() => props.onIconsOpen()}>
+        Icons
+      </MainMenu.Item>
       <MainMenu.DefaultItems.CommandPalette className="highlighted" />
       <MainMenu.DefaultItems.SearchMenu />
       <MainMenu.DefaultItems.Help />

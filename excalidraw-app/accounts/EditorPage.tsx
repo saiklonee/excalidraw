@@ -39,6 +39,7 @@ import {
   LibraryIndexedDBAdapter,
   LibraryLocalStorageMigrationAdapter,
 } from "../data/LocalData";
+import { Icons, ICONS_SIDEBAR, iconsIcon } from "../icons/IconPanel";
 
 import { getDashboardURL, navigate } from "./router";
 import { SceneSaver } from "./saver";
@@ -548,6 +549,7 @@ const Editor = ({
             </span>
           </Region.Item>
         </Region>
+        {excalidrawAPI && <Icons excalidrawAPI={excalidrawAPI} />}
         <MainMenu>
           <MainMenu.Item icon={chevronLeftIcon} onSelect={goBack}>
             Back to dashboard
@@ -559,6 +561,14 @@ const Editor = ({
           <MainMenu.DefaultItems.LoadScene />
           <MainMenu.DefaultItems.Export />
           <MainMenu.DefaultItems.SaveAsImage />
+          <MainMenu.Item
+            icon={iconsIcon}
+            onSelect={() =>
+              excalidrawAPI?.toggleSidebar({ name: ICONS_SIDEBAR, force: true })
+            }
+          >
+            Icons
+          </MainMenu.Item>
           <MainMenu.DefaultItems.CommandPalette className="highlighted" />
           <MainMenu.DefaultItems.SearchMenu />
           <MainMenu.DefaultItems.Help />

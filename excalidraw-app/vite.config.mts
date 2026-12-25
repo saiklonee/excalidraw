@@ -272,6 +272,8 @@ export default defineConfig(({ mode }) => {
           globIgnores: [
             "404.html",
             "fonts.css",
+            // thousands of them, loaded as they're needed
+            "icons/**",
             "**/locales/**",
             "service-worker.js",
             "**/*.chunk-*.js",

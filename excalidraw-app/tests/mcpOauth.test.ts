@@ -2,9 +2,12 @@ import { getClient, isRedirectOf } from "../mcp/clients";
 import { handleRequest } from "../mcp/handler";
 import { createSealer, hashVerifier } from "../mcp/seal";
 
+import { iconLibrary } from "./iconFixtures";
+
 const ORIGIN = "https://draw.example";
 const env = {
   secret: "test secret",
+  icons: iconLibrary,
   firebase: { config: { apiKey: "x", projectId: "x" }, useEmulator: false },
 };
 

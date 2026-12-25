@@ -8,6 +8,9 @@ import { getEditURL } from "../accounts/router";
 import { DrawingMissingError, RevisionConflictError } from "../accounts/store";
 import { getDepth, MAX_DRAWINGS, MAX_FOLDER_DEPTH } from "../accounts/tree";
 
+import { ICON_GROUPS, searchIcons } from "../icons/catalog";
+import { toIconImage } from "../icons/iconElements";
+
 import {
   createElements,
   describeElements,
@@ -20,6 +23,8 @@ import {
 
 import type { AccountStore } from "../accounts/store";
 import type { ParentId } from "../accounts/types";
+import type { IconLibrary } from "./iconLibrary";
+import type { IconImages, NewShape } from "./shapes";
 
 const MAX_TRIES = 3;
 
@@ -29,6 +34,8 @@ Laying out a drawing:
 - Units are pixels; x grows to the right and y downwards.
 - Put labels in shapes with "text" rather than as separate text shapes. A box for a few words is about 200 by 80.
 - Leave 100 or more between shapes, and more where an arrow has a label.
+- Show services, products, databases, people and devices as icons: look up all you need with find_icons in one go, then add shapes of the type "icon". Each comes with its name below it; give "text" to say what it's for instead.
+- Icons are 80 by 80, and names up to 150 wide, so put them 220 or more apart. Lay flows out from left to right, as an arrow that goes down crosses the name.
 - Join shapes with arrows by id ("from", "to"): they then stay attached when shapes move.
 - Later shapes cover earlier ones, so add backgrounds first.
 - Text in several languages works. Emoji do too, sparingly.
@@ -75,6 +82,44 @@ const run = async (action: () => Promise<unknown>) => {
   }
 };
 
+/** Up to this many for each search. */
+const MAX_ICONS = 6;
+
+/** Loads what the icons among the shapes need, by the ids of the icons. */
+const loadIconImages = async (
+  library: IconLibrary,
+  shapes: readonly NewShape[] = [],
+): Promise<IconImages> => {
+  const ids = new Set(
+    shapes.flatMap(({ type, icon }) => (type === "icon" && icon ? [icon] : [])),
+  );
+  if (!ids.size) {
+    return new Map();
+  }
+  const catalog = await library.getCatalog();
+  const icons = new Map(catalog.icons.map((icon) => [icon.id, icon]));
+  return new Map(
+    await Promise.all(
+      [...ids].map(async (id) => {
+        const icon = icons.get(id);
+        if (!icon) {
+          const similar = searchIcons(catalog, id.split("/").at(-1)!)
+            .slice(0, MAX_ICONS)
+            .map(({ id }) => `"${id}"`);
+          throw new ToolError(
+            `There's no icon "${id}". ${
+              similar.length
+                ? `There's ${similar.join(", ")}.`
+                : "Look for one with find_icons."
+            }`,
+          );
+        }
+        return [id, await toIconImage(icon, await library.getSVG(id))] as const;
+      }),
+    ),
+  );
+};
+
 const getImageIds = (elements: readonly ExcalidrawElement[]) => [
   ...new Set(
     elements.flatMap((element) =>
@@ -85,10 +130,12 @@ const getImageIds = (elements: readonly ExcalidrawElement[]) => [
 
 export const createServer = ({
   store,
+  icons,
   origin,
   appName,
 }: {
   store: AccountStore;
+  icons: IconLibrary;
   origin: string;
   /** who's asking, as the person knows it */
   appName: string;
@@ -203,11 +250,52 @@ export const createServer = ({
   );
 
   server.registerTool(
+    "find_icons",
+    {
+      title: "Find icons",
+      description:
+        "Finds icons to use in drawings, by name or by what they show: AWS, Azure and Google Cloud services, databases, company and product logos, and general ones such as a user or a server.",
+      inputSchema: z.object({
+        searches: z
+          .array(z.string().min(1).max(100))
+          .min(1)
+          .max(50)
+          .describe('One for each icon, such as ["s3", "postgres", "user"]'),
+        group: z
+          .enum(ICON_GROUPS.map(({ id }) => id))
+          .optional()
+          .describe("Looks only there"),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ searches, group }) =>
+      run(async () => {
+        const catalog = await icons.getCatalog();
+        return {
+          found: searches.map((search) => ({
+            search,
+            icons: searchIcons(catalog, search, group)
+              .slice(0, MAX_ICONS)
+              .map(({ id, name }) => ({ id, name })),
+          })),
+        };
+      }),
+  );
+
+  /** Uploads icons that a drawing doesn't have yet. */
+  const saveIcons = (images: IconImages, savedIds: readonly string[] = []) =>
+    Promise.all(
+      [...images.values()].flatMap(({ file }) =>
+        savedIds.includes(file.id) ? [] : [store.saveImage(file)],
+      ),
+    );
+
+  server.registerTool(
     "create_drawing",
     {
       title: "Create a drawing",
       description:
-        "Creates a drawing from shapes, arrows and text. Returns its id and link.",
+        "Creates a drawing from shapes, icons, arrows and text. Returns its id and link.",
       inputSchema: z.object({
         name,
         inFolder: itemId
@@ -219,7 +307,8 @@ export const createServer = ({
     },
     ({ name, inFolder = null, shapes }) =>
       run(async () => {
-        const { elements, addedIds } = createElements(shapes);
+        const images = await loadIconImages(icons, shapes);
+        const { elements, addedIds } = createElements(shapes, images);
         const [, drawings] = await Promise.all([
           checkFolder(inFolder),
           store.listDrawings(),
@@ -229,6 +318,7 @@ export const createServer = ({
             `The account has ${MAX_DRAWINGS} drawings, which is the most it can have. The person has to delete one first.`,
           );
         }
+        await saveIcons(images);
         const id = await store.createDrawing(name, inFolder, {
           json: JSON.stringify({
             type: "excalidraw",
@@ -237,7 +327,7 @@ export const createServer = ({
             elements,
             appState: {},
           }),
-          imageIds: [],
+          imageIds: getImageIds(elements),
         });
         return { id, link: getLink(id), shapeIds: addedIds };
       }),
@@ -270,14 +360,16 @@ export const createServer = ({
         if (!add?.length && !update?.length && !remove?.length) {
           throw new ToolError('Give something to "add", "update" or "remove".');
         }
+        const images = await loadIconImages(icons, add);
         for (let tries = 1; ; tries++) {
           const { drawing, json } = await store.loadScene(id);
           const scene = JSON.parse(json);
-          const { elements, addedIds } = editElements(scene.elements, {
-            add,
-            update,
-            remove,
-          });
+          const { elements, addedIds } = editElements(
+            scene.elements,
+            { add, update, remove },
+            images,
+          );
+          await saveIcons(images, getImageIds(scene.elements));
           try {
             await store.saveSceneAsApp(id, {
               json: JSON.stringify({ ...scene, elements }),

@@ -11,6 +11,8 @@ import { withStore } from "../mcp/firebaseUser";
 import { handleRequest } from "../mcp/handler";
 import { createSealer } from "../mcp/seal";
 
+import { iconLibrary } from "./iconFixtures";
+
 import type { AccountStore } from "../accounts/store";
 
 import type { OAuthClientProvider } from "@modelcontextprotocol/client";
@@ -25,7 +27,7 @@ const firebase = {
   config: { apiKey: "demo", projectId: "demo-excalidraw" },
   useEmulator: true,
 };
-const env = { secret: "test secret", firebase };
+const env = { secret: "test secret", firebase, icons: iconLibrary };
 
 const site = (path: string, init?: RequestInit) =>
   handleRequest(new Request(`${ORIGIN}${path}`, init), env);
@@ -163,6 +165,7 @@ const postToken = (params: Record<string, string>) =>
         "create_drawing",
         "create_folder",
         "edit_drawing",
+        "find_icons",
         "list_drawings",
         "read_drawing",
       ]);
@@ -202,6 +205,58 @@ const postToken = (params: Record<string, string>) =>
         expect(backup).toMatchObject({ appName: "Claude", revision: 1 });
         expect(await store.loadBackup(drawing.id, 1)).toContain("End");
         expect(await store.listDrawings()).toHaveLength(1);
+      });
+    });
+
+    it("lets an app use icons", async () => {
+      const account = await signUp();
+      const { client } = await connectApp(account);
+      const { found } = await call(client, "find_icons", {
+        searches: ["s3", "nothing like it"],
+      });
+      expect(found).toMatchObject([
+        {
+          search: "s3",
+          icons: [{ id: "aws/amazon-s3", name: "Amazon S3" }, {}],
+        },
+        { search: "nothing like it", icons: [] },
+      ]);
+
+      const { id } = await call(client, "create_drawing", {
+        name: "Photos",
+        shapes: [
+          { id: "s3", type: "icon", icon: found[0].icons[0].id, x: 0, y: 0 },
+        ],
+      });
+      await call(client, "edit_drawing", {
+        id,
+        add: [
+          { type: "icon", icon: "logos/mysql", x: 300, y: 0 },
+          { type: "icon", icon: "aws/amazon-s3", x: 600, y: 0 },
+        ],
+      });
+      expect(
+        (await call(client, "read_drawing", { id })).shapes.map(
+          ({ icon }: any) => icon,
+        ),
+      ).toEqual(["aws/amazon-s3", "logos/mysql", "aws/amazon-s3"]);
+      expect(
+        (
+          await call(client, "edit_drawing", {
+            id,
+            add: [{ type: "icon", icon: "aws/s3", x: 0, y: 0 }],
+          })
+        ).error,
+      ).toContain('"aws/amazon-s3"');
+
+      await account.inStore(async (store) => {
+        const { imageIds } = (await store.loadScene(id)).drawing;
+        expect(imageIds).toHaveLength(2);
+        for (const imageId of imageIds) {
+          expect(await store.loadImage(imageId as any)).toMatchObject({
+            mimeType: "image/svg+xml",
+          });
+        }
       });
     });
 

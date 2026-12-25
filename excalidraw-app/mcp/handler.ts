@@ -13,6 +13,7 @@ import { createSealer } from "./seal";
 import { createServer } from "./tools";
 
 import type { FirebaseEnv } from "./firebaseUser";
+import type { IconLibrary } from "./iconLibrary";
 import type { Site } from "./oauth";
 
 const RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource";
@@ -45,7 +46,10 @@ const askForSignIn = ({ origin }: Site, hadToken: boolean) =>
     },
   );
 
-const serveMcp = async (site: Site, request: Request) => {
+const serveMcp = async (
+  site: Site & { icons: IconLibrary },
+  request: Request,
+) => {
   const [, token] =
     /^Bearer (\S+)$/i.exec(request.headers.get("Authorization") ?? "") ?? [];
   const access = token ? await site.sealer.unseal("access", token) : null;
@@ -58,7 +62,12 @@ const serveMcp = async (site: Site, request: Request) => {
     }
     const handler = createMcpHandler(
       () =>
-        createServer({ store, origin: site.origin, appName: access.appName }),
+        createServer({
+          store,
+          icons: site.icons,
+          origin: site.origin,
+          appName: access.appName,
+        }),
       {
         // nothing here changes by itself, so there's nothing to wait for
         maxSubscriptions: 0,
@@ -76,7 +85,11 @@ const serveMcp = async (site: Site, request: Request) => {
 /** Answers everything on the site that isn't a page or a file. */
 export const handleRequest = async (
   request: Request,
-  { secret, firebase }: { secret: string; firebase: FirebaseEnv | null },
+  {
+    secret,
+    firebase,
+    icons,
+  }: { secret: string; firebase: FirebaseEnv | null; icons: IconLibrary },
 ): Promise<Response> => {
   if (!secret || !firebase) {
     return Response.json(
@@ -92,6 +105,7 @@ export const handleRequest = async (
     origin,
     sealer: await createSealer(secret, origin),
     firebase,
+    icons,
   };
   try {
     if (Number(request.headers.get("Content-Length")) > MAX_BODY_BYTES) {

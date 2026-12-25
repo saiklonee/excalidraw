@@ -59,6 +59,7 @@ import {
   isMagicFrameElement,
   isFrameLikeElement,
   isImageElement,
+  isImageWithOwnColors,
 } from "./typeChecks";
 import { getContainingFrame } from "./frame";
 import { getCornerRadius } from "./utils";
@@ -569,7 +570,8 @@ const drawElementOnCanvas = (
 
           const shouldInvertImage =
             renderConfig.theme === THEME.DARK &&
-            cacheEntry?.mimeType === MIME_TYPES.svg;
+            cacheEntry?.mimeType === MIME_TYPES.svg &&
+            !isImageWithOwnColors(element);
 
           if (shouldInvertImage && isSafari) {
             const devicePixelRatio = renderConfig.scale || 1;
