@@ -16,6 +16,10 @@ export const TRASH_URL = `${APP_ROUTES.dashboard}?view=trash`;
 export const getEditURL = (drawingId: string) =>
   `${APP_ROUTES.edit}?file=${encodeURIComponent(drawingId)}`;
 
+/** For the owner, who gets to the editor. */
+export const getOwnPresentationURL = (drawingId: string) =>
+  `${getEditURL(drawingId)}&present`;
+
 /** Opens the drawing with the Share dialog. */
 export const getShareDialogURL = (drawingId: string) =>
   `${getEditURL(drawingId)}&share`;
@@ -25,6 +29,10 @@ export const getSharedURL = (uid: string, drawingId: string) =>
   `${APP_ROUTES.shared}?by=${encodeURIComponent(uid)}&file=${encodeURIComponent(
     drawingId,
   )}`;
+
+/** Opens straight into the slides. */
+export const getPresentationURL = (uid: string, drawingId: string) =>
+  `${getSharedURL(uid, drawingId)}&present`;
 
 const NAVIGATE_EVENT = "accounts-navigate";
 
@@ -59,6 +67,7 @@ export const useRoute = () => {
     drawingId: searchParams.get("file"),
     ownerId: searchParams.get("by"),
     isShareDialog: searchParams.has("share"),
+    isPresentation: searchParams.has("present"),
     /** the drawing on the whiteboard is to be shared */
     isWhiteboard: searchParams.has("whiteboard"),
     isSettings: searchParams.get("view") === "settings",

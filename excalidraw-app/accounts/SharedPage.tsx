@@ -41,10 +41,12 @@ const isNotShared = (error: any) =>
 export const SharedPage = ({
   ownerId,
   drawingId,
+  isPresentation,
   ...themeProps
 }: {
   ownerId: string | null;
   drawingId: string | null;
+  isPresentation: boolean;
   theme: Theme | "system";
   editorTheme: Theme;
   onThemeChange: (theme: Theme | "system") => void;
@@ -65,7 +67,8 @@ export const SharedPage = ({
   const [name, setName] = useState(
     () =>
       importUsernameFromLocalStorage()?.slice(0, MEMBER_NAME_MAX_LENGTH) ||
-      null,
+      // nothing in the way of the slides
+      (isPresentation ? GUEST_NAME : null),
   );
 
   useEffect(() => {
@@ -129,6 +132,7 @@ export const SharedPage = ({
       <Editor
         {...themeProps}
         role="guest"
+        isPresentation={isPresentation}
         loaded={loaded}
         store={store}
         memberName={name}

@@ -21,6 +21,7 @@ import { ShareableLinkDialog } from "@excalidraw/excalidraw/components/Shareable
 import { useHandleLibrary } from "@excalidraw/excalidraw/data/library";
 import { t } from "@excalidraw/excalidraw/i18n";
 import { hashElementsVersion, isElementLink } from "@excalidraw/element";
+import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -46,13 +47,21 @@ import {
   LibraryLocalStorageMigrationAdapter,
 } from "../data/LocalData";
 import { Icons, ICONS_SIDEBAR, iconsIcon } from "../icons/IconPanel";
+import { Slides, SLIDES_SIDEBAR, slidesIcon } from "../slides/SlidesPanel";
+import { usePresentation } from "../slides/usePresentation";
 
 import { isSharingEnabled } from "./config";
 import { LibraryOffer, useLibraryOffer } from "./LibraryOffer";
 import { setLiveAccess } from "./live/connect";
 import { getVersions, revertElements } from "./live/merge";
 import { parseScene, useLive } from "./live/useLive";
-import { getDashboardURL, getEditURL, getSharedURL, navigate } from "./router";
+import {
+  getDashboardURL,
+  getEditURL,
+  getPresentationURL,
+  getSharedURL,
+  navigate,
+} from "./router";
 import { SceneSaver } from "./saver";
 import { serializeScene } from "./scene";
 import { ShareModal } from "./ShareModal";
@@ -129,6 +138,8 @@ type EditorProps = {
   store: AccountStore;
   /** what others see, if the drawing is shared */
   memberName: string;
+  /** the link was one that opens straight into the slides */
+  isPresentation: boolean;
   theme: Theme | "system";
   editorTheme: Theme;
   onThemeChange: (theme: Theme | "system") => void;
@@ -562,6 +573,16 @@ export const Editor = (props: EditorProps) => {
   ]);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const { isPresenting, present, presentation } = usePresentation(
+    excalidrawAPI,
+    containerRef,
+  );
+  useEffect(() => {
+    if (isReady && propsRef.current.isPresentation) {
+      // full screen takes a click
+      present(null, { fullscreen: false });
+    }
+  }, [isReady, present]);
   /** The buttons in a notice go away once clicked, and the focus with them. */
   const focusEditor = () =>
     containerRef.current?.querySelector<HTMLElement>(".excalidraw")?.focus();
@@ -743,7 +764,10 @@ export const Editor = (props: EditorProps) => {
   const shownBackup = backup?.revision !== handledBackup ? backup : null;
 
   return (
-    <div className="accounts-editor" ref={containerRef}>
+    <div
+      className={clsx("accounts-editor", { "is-presenting": isPresenting })}
+      ref={containerRef}
+    >
       <Excalidraw
         fontProviders={fontProviders}
         initialData={initialData}
@@ -755,7 +779,7 @@ export const Editor = (props: EditorProps) => {
           }
         }}
         isCollaborating={share !== null}
-        viewModeEnabled={!canEdit}
+        viewModeEnabled={!canEdit || isPresenting}
         name={drawing.name}
         // the default leaves out which file is open
         libraryReturnUrl={encodeURIComponent(`${window.location.origin}${url}`)}
@@ -828,6 +852,27 @@ export const Editor = (props: EditorProps) => {
           )}
         </Region>
         {excalidrawAPI && canEdit && <Icons excalidrawAPI={excalidrawAPI} />}
+        {excalidrawAPI && (
+          <Slides
+            excalidrawAPI={excalidrawAPI}
+            canEdit={canEdit}
+            getName={() => drawing.name}
+            onPresent={present}
+            link={
+              isSharingEnabled
+                ? {
+                    url: share
+                      ? `${window.location.origin}${getPresentationURL(
+                          store.uid,
+                          drawing.id,
+                        )}`
+                      : null,
+                    onShare: isOwner ? () => setDialog("share") : undefined,
+                  }
+                : undefined
+            }
+          />
+        )}
         <MainMenu>
           {isOwner ? (
             <>
@@ -874,6 +919,17 @@ export const Editor = (props: EditorProps) => {
               Icons
             </MainMenu.Item>
           )}
+          <MainMenu.Item
+            icon={slidesIcon}
+            onSelect={() =>
+              excalidrawAPI?.toggleSidebar({
+                name: SLIDES_SIDEBAR,
+                force: true,
+              })
+            }
+          >
+            Slides
+          </MainMenu.Item>
           <MainMenu.DefaultItems.CommandPalette className="highlighted" />
           <MainMenu.DefaultItems.SearchMenu />
           <MainMenu.DefaultItems.Help />
@@ -905,6 +961,7 @@ export const Editor = (props: EditorProps) => {
           />
         )}
       </Excalidraw>
+      {presentation}
 
       {(status.type === "error" ||
         status.type === "offline" ||

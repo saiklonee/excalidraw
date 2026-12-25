@@ -1,0 +1,324 @@
+.excalidraw {
+  .slides-panel {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-height: 0;
+    padding: 0.75rem 0;
+    color: var(--text-primary-color);
+    font-size: 0.8125rem;
+
+    button {
+      font-family: inherit;
+      color: inherit;
+      cursor: pointer;
+
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 1px;
+      }
+
+      &:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+    }
+
+    p {
+      margin: 0;
+    }
+
+    &--empty p {
+      padding: 0 0.75rem;
+      font-size: 0.875rem;
+      line-height: 1.5;
+    }
+  }
+
+  .slides-panel__heading {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text-primary-color);
+  }
+
+  .slides-panel .slides-panel__present {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    height: 2.5rem;
+    margin: 0 0.75rem;
+    border: 0;
+    border-radius: var(--border-radius-lg);
+    font-size: 0.875rem;
+    font-weight: 600;
+    background: var(--color-primary);
+
+    color: var(--color-surface-lowest);
+
+    &:hover {
+      background: var(--color-primary-darker);
+    }
+
+    svg {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+  }
+
+  .slides-panel__list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-height: 0;
+    margin: 0;
+    padding: 0.25rem 0.75rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    list-style: none;
+
+    li {
+      position: relative;
+      flex: none;
+    }
+  }
+
+  .slides-panel__drop-before::before,
+  .slides-panel__drop-after::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--color-primary);
+  }
+
+  .slides-panel__drop-before::before {
+    top: calc(-0.25rem - 1px);
+  }
+
+  .slides-panel__drop-after::after {
+    bottom: calc(-0.25rem - 1px);
+  }
+
+  .slides-panel__slide {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    width: 100%;
+    padding: 0.5rem;
+    border: 0;
+    border-radius: var(--border-radius-lg);
+    font-size: 0.8125rem;
+    text-align: start;
+    background: transparent;
+
+    &:hover {
+      background: var(--button-hover-bg);
+    }
+  }
+
+  .slides-panel__picture {
+    display: block;
+    width: 100%;
+    max-height: 12rem;
+    overflow: hidden;
+    border: 1px solid var(--default-border-color);
+    border-radius: var(--border-radius-md);
+
+    img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+  }
+
+  .slides-panel__title {
+    overflow: hidden;
+    // room for the buttons next to it
+    padding-inline-end: 3.5rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .slides-panel__move {
+    position: absolute;
+    inset-inline-end: 0.5rem;
+    bottom: 0.25rem;
+    display: flex;
+
+    button {
+      display: grid;
+      place-items: center;
+      width: 1.625rem;
+      height: 1.625rem;
+      padding: 0;
+      border: 0;
+      border-radius: var(--border-radius-md);
+      background: transparent;
+
+      &:hover:not(:disabled) {
+        background: var(--button-active-bg);
+      }
+
+      svg {
+        width: 1rem;
+        height: 1rem;
+      }
+    }
+  }
+
+  .slides-panel__up svg {
+    transform: rotate(180deg);
+  }
+
+  .slides-panel__add,
+  .slides-panel__export {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0 0.75rem;
+
+    button {
+      flex: 1;
+      min-height: 2.25rem;
+      padding: 0 0.75rem;
+      border: 1px solid var(--default-border-color);
+      border-radius: var(--border-radius-lg);
+      font-size: 0.8125rem;
+      white-space: nowrap;
+      background: transparent;
+
+      &:hover:not(:disabled) {
+        background: var(--button-hover-bg);
+      }
+    }
+  }
+
+  .slides-panel__export {
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--sidebar-border-color);
+
+    p {
+      flex-basis: 100%;
+    }
+
+    p:empty {
+      display: none;
+    }
+  }
+}
+
+// all but the drawing itself, and the laser's trail
+.is-presenting {
+  .excalidraw .layer-ui__wrapper,
+  .excalidraw .exc-regions,
+  .excalidraw .App-top-bar,
+  .excalidraw .App-bottom-bar,
+  .excalidraw .sidebar,
+  .excalidraw .Toast,
+  .accounts-editor__notices {
+    display: none;
+  }
+}
+
+.presentation {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  container-type: size;
+  // the laser is drawn below it
+  pointer-events: none;
+  font-family: Assistant, system-ui, sans-serif;
+
+  &__mask {
+    grid-area: 1 / 1;
+    width: min(100cqw, calc(100cqh * var(--slide-ratio)));
+    aspect-ratio: var(--slide-ratio);
+    box-shadow: 0 0 0 200vmax #000;
+  }
+
+  &__surface {
+    position: absolute;
+    inset: 0;
+    pointer-events: auto;
+    touch-action: none;
+
+    &--idle {
+      cursor: none;
+    }
+  }
+
+  &__controls {
+    position: absolute;
+    bottom: max(1rem, env(safe-area-inset-bottom));
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    border-radius: 0.75rem;
+    background: rgba(27, 27, 31, 0.88);
+    color: #fff;
+    pointer-events: auto;
+    transition: opacity 0.2s;
+
+    &--hidden:not(:focus-within):not(:hover) {
+      opacity: 0;
+    }
+
+    span {
+      min-width: 3.5rem;
+      font-size: 0.875rem;
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+    }
+
+    button {
+      display: grid;
+      place-items: center;
+      width: 2.5rem;
+      height: 2.5rem;
+      padding: 0;
+      border: 0;
+      border-radius: 0.5rem;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+
+      &:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.16);
+      }
+
+      &:focus-visible {
+        outline: 2px solid #a8a5ff;
+      }
+
+      &:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
+
+      &[aria-pressed="true"] {
+        background: #6965db;
+      }
+    }
+
+    svg {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+  }
+
+  &__previous svg {
+    transform: rotate(180deg);
+  }
+}

@@ -14,11 +14,13 @@ import {
 import { APP_ROUTES } from "../app_routes";
 import { LanguageList } from "../app-language/LanguageList";
 import { iconsIcon } from "../icons/IconPanel";
+import { slidesIcon } from "../slides/SlidesPanel";
 
 import { saveDebugState } from "./DebugCanvas";
 
 export const AppMainMenu: React.FC<{
   onIconsOpen: () => void;
+  onSlidesOpen: () => void;
   onShareDialogOpen: () => void;
   isShareAvailable: boolean;
   theme: Theme | "system";
@@ -46,6 +48,9 @@ export const AppMainMenu: React.FC<{
       )}
       <MainMenu.Item icon={iconsIcon} onSelect={() => props.onIconsOpen()}>
         Icons
+      </MainMenu.Item>
+      <MainMenu.Item icon={slidesIcon} onSelect={() => props.onSlidesOpen()}>
+        Slides
       </MainMenu.Item>
       <MainMenu.DefaultItems.CommandPalette className="highlighted" />
       <MainMenu.DefaultItems.SearchMenu />

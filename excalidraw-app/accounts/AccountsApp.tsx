@@ -16,7 +16,13 @@ import { EditorPage } from "./EditorPage";
 import { db, signOutUser, watchUser } from "./firebaseAccounts";
 import { createAccountLibrary } from "./library";
 import { PrivacyPage } from "./PrivacyPage";
-import { getDashboardURL, getEditURL, navigate, useRoute } from "./router";
+import {
+  getDashboardURL,
+  getEditURL,
+  getOwnPresentationURL,
+  navigate,
+  useRoute,
+} from "./router";
 import { SharedPage } from "./SharedPage";
 import { ShareWhiteboardPage } from "./ShareWhiteboardPage";
 import { SignInPage } from "./SignInPage";
@@ -78,7 +84,15 @@ const SignedInPages = ({
   );
 
   if (route.pathname === APP_ROUTES.shared && route.drawingId) {
-    return <Redirect href={getEditURL(route.drawingId)} />;
+    return (
+      <Redirect
+        href={
+          route.isPresentation
+            ? getOwnPresentationURL(route.drawingId)
+            : getEditURL(route.drawingId)
+        }
+      />
+    );
   }
   if (route.pathname === APP_ROUTES.edit && route.isWhiteboard) {
     return <ShareWhiteboardPage store={store} />;
@@ -94,6 +108,7 @@ const SignedInPages = ({
         onMoved={onDrawingMoved}
         memberName={displayName || "Owner"}
         isShareDialogOpen={route.isShareDialog}
+        isPresentation={route.isPresentation}
         theme={theme}
         editorTheme={editorTheme}
         onThemeChange={onThemeChange}
@@ -127,7 +142,8 @@ const SignedInPages = ({
 
 const AccountsApp = () => {
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
-  const { pathname, ownerId, drawingId, isWhiteboard } = useRoute();
+  const { pathname, ownerId, drawingId, isWhiteboard, isPresentation } =
+    useRoute();
   /** `undefined` until known */
   const [user, setUser] = useState<User | null | undefined>();
 
@@ -151,6 +167,7 @@ const AccountsApp = () => {
         key={`${ownerId}/${drawingId}`}
         ownerId={ownerId}
         drawingId={drawingId}
+        isPresentation={isPresentation}
         theme={appTheme}
         editorTheme={editorTheme}
         onThemeChange={setAppTheme}

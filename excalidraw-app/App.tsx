@@ -39,6 +39,7 @@ import {
   useRef,
   useState,
 } from "react";
+import clsx from "clsx";
 import { loadFromBlob } from "@excalidraw/excalidraw/data/blob";
 import { t } from "@excalidraw/excalidraw/i18n";
 
@@ -123,6 +124,8 @@ import AccountsUnavailable from "./accounts/AccountsUnavailable";
 import { isSharingEnabled, openAccountsPages } from "./accounts/config";
 import { fontProviders } from "./data/googleFonts";
 import { Icons, ICONS_SIDEBAR } from "./icons/IconPanel";
+import { Slides, SLIDES_SIDEBAR } from "./slides/SlidesPanel";
+import { usePresentation } from "./slides/usePresentation";
 
 import "./index.scss";
 
@@ -746,6 +749,12 @@ const ExcalidrawWrapper = () => {
   //   // console.log("onExport");
   // };
 
+  const containerRef = useRef<HTMLDivElement>(null);
+  const { isPresenting, present, presentation } = usePresentation(
+    excalidrawAPI,
+    containerRef,
+  );
+
   // browsers generally prevent infinite self-embedding, there are
   // cases where it still happens, and while we disallow self-embedding
   // by not whitelisting our own origin, this serves as an additional guard
@@ -766,8 +775,13 @@ const ExcalidrawWrapper = () => {
   }
 
   return (
-    <div style={{ height: "100%" }} className="excalidraw-app">
+    <div
+      style={{ height: "100%" }}
+      className={clsx("excalidraw-app", { "is-presenting": isPresenting })}
+      ref={containerRef}
+    >
       <Excalidraw
+        viewModeEnabled={isPresenting || undefined}
         fontProviders={fontProviders}
         onChange={onChange}
         onExport={onExport}
@@ -812,10 +826,23 @@ const ExcalidrawWrapper = () => {
             </Region.Item>
           </Region>
         )}
-        {excalidrawAPI && <Icons excalidrawAPI={excalidrawAPI} />}
+        {excalidrawAPI && (
+          <>
+            <Icons excalidrawAPI={excalidrawAPI} />
+            <Slides
+              excalidrawAPI={excalidrawAPI}
+              canEdit
+              getName={excalidrawAPI.getName}
+              onPresent={present}
+            />
+          </>
+        )}
         <AppMainMenu
           onIconsOpen={() =>
             excalidrawAPI?.toggleSidebar({ name: ICONS_SIDEBAR, force: true })
+          }
+          onSlidesOpen={() =>
+            excalidrawAPI?.toggleSidebar({ name: SLIDES_SIDEBAR, force: true })
           }
           onShareDialogOpen={openShareDialog}
           isShareAvailable={isShareAvailable}
@@ -1003,6 +1030,7 @@ const ExcalidrawWrapper = () => {
           />
         )}
       </Excalidraw>
+      {presentation}
     </div>
   );
 };

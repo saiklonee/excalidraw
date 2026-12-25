@@ -126,6 +126,7 @@ export const EditorPage = ({
   /** what others see if the drawing is shared */
   memberName: string;
   isShareDialogOpen: boolean;
+  isPresentation: boolean;
   theme: Theme | "system";
   editorTheme: Theme;
   onThemeChange: (theme: Theme | "system") => void;
