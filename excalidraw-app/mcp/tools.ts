@@ -523,5 +523,58 @@ export const createServer = ({
       }),
   );
 
+  server.registerTool(
+    "rename_drawing",
+    {
+      title: "Rename a drawing",
+      description:
+        "Changes the name of a drawing, and nothing else. Its link stays the same.",
+      inputSchema: z.object({
+        id: itemId,
+        name,
+      }),
+      annotations: { destructiveHint: true, openWorldHint: false },
+    },
+    ({ id: itemId, name }) =>
+      run(async () => {
+        const { place, id } = await locate(itemId);
+        checkCanWrite(place);
+        await checkNotInTrash(place, await place.store.loadDrawing(id));
+        await place.store.rename("drawing", id, name);
+        return { id: itemId, name, link: getLink(place, id) };
+      }),
+  );
+
+  server.registerTool(
+    "rename_folder",
+    {
+      title: "Rename a folder",
+      description:
+        "Changes the name of a folder, and nothing else. Not for teams.",
+      inputSchema: z.object({
+        id: itemId,
+        name,
+      }),
+      annotations: { destructiveHint: true, openWorldHint: false },
+    },
+    ({ id: itemId, name }) =>
+      run(async () => {
+        const { place, id } = await locate(itemId);
+        checkCanWrite(place);
+        const folders = await place.store.listFolders();
+        const folder = folders.find((folder) => folder.id === id);
+        if (!folder) {
+          throw new ToolError(`There's no folder with the id "${itemId}".`);
+        }
+        if (isInTrash(folders, folder)) {
+          throw new ToolError(
+            "That folder is in the trash. The person can restore it from there.",
+          );
+        }
+        await place.store.rename("folder", id, name);
+        return { id: itemId, name };
+      }),
+  );
+
   return server;
 };

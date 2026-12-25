@@ -226,6 +226,8 @@ const postToken = (params: Record<string, string>) =>
         "find_icons",
         "list_drawings",
         "read_drawing",
+        "rename_drawing",
+        "rename_folder",
       ]);
 
       const folder = await call(client, "create_folder", { name: "Plans" });
@@ -446,6 +448,188 @@ const postToken = (params: Record<string, string>) =>
       );
       const { teams } = await call(client, "list_drawings");
       expect(teams).toHaveLength(1);
+    });
+
+    it("renames drawings and folders, and changes nothing else", async () => {
+      const account = await signUp();
+      const { client } = await connectApp(account);
+      const folder = await call(client, "create_folder", { name: "Plans" });
+      const inner = await call(client, "create_folder", {
+        name: "Inner",
+        inFolder: folder.id,
+      });
+      const drawing = await call(client, "create_drawing", {
+        name: "Flow",
+        inFolder: folder.id,
+        shapes: [{ id: "a", type: "rectangle", x: 0, y: 0, text: "Start" }],
+      });
+      const load = () =>
+        account.inStore(async (store) => ({
+          scene: await store.loadScene(drawing.id),
+          folders: await store.listFolders(),
+        }));
+      await account.inStore((store) => store.setShare(drawing.id, "view"));
+      const before = await load();
+
+      expect(
+        await call(client, "rename_drawing", {
+          id: drawing.id,
+          name: "  New flow ",
+        }),
+      ).toEqual({ id: drawing.id, name: "New flow", link: drawing.link });
+      expect(
+        await call(client, "rename_folder", { id: inner.id, name: "Deeper" }),
+      ).toEqual({ id: inner.id, name: "Deeper" });
+
+      const after = await load();
+      expect(after.scene).toEqual({
+        ...before.scene,
+        drawing: { ...before.scene.drawing, name: "New flow" },
+      });
+      expect(after.scene.drawing).toMatchObject({
+        parentId: folder.id,
+        share: "view",
+        revision: 1,
+      });
+      expect(after.folders).toEqual(
+        before.folders.map((item) =>
+          item.id === inner.id ? { ...item, name: "Deeper" } : item,
+        ),
+      );
+    });
+
+    it("takes names of 1 to 200 characters", async () => {
+      const account = await signUp();
+      const { client } = await connectApp(account);
+      const { id: folder } = await call(client, "create_folder", { name: "F" });
+      const { id: drawing } = await call(client, "create_drawing", {
+        name: "D",
+        shapes: [],
+      });
+      const list = () => call(client, "list_drawings");
+      for (const [tool, id, kind] of [
+        ["rename_drawing", drawing, "drawings"],
+        ["rename_folder", folder, "folders"],
+      ] as const) {
+        for (const name of ["x", "y".repeat(200)]) {
+          await call(client, tool, { id, name });
+          expect((await list())[kind][0].name).toBe(name);
+        }
+        const before = await list();
+        for (const args of [
+          { id, name: "" },
+          { id, name: "   " },
+          { id, name: "z".repeat(201) },
+          { id },
+        ]) {
+          expect((await call(client, tool, args)).error).toContain("name");
+        }
+        expect(await list()).toEqual(before);
+      }
+    });
+
+    it("renames only what the person may edit", async () => {
+      const [account, other] = await Promise.all([signUp(), signUp()]);
+      const create = (owner: Account, team?: string) =>
+        owner.inStore(async (own, db) => {
+          const store = team ? createStore(db, team, "teams") : own;
+          const prefix = team ? `${team}:` : "";
+          const scene = { json: '{"elements":[]}', imageIds: [] };
+          return {
+            drawing:
+              prefix + (await store.createDrawing("Before", null, scene)),
+            folder: prefix + (await store.createFolder("Before", null)),
+          };
+        });
+      const own = await createTeam(account, "Own");
+      const edited = await createTeam(other, "Edited");
+      const viewed = await createTeam(other, "Viewed");
+      const hidden = await createTeam(account, "Hidden");
+      await joinTeam(other, edited, "editor", account);
+      await joinTeam(other, viewed, "viewer", account);
+      const items = {
+        own: await create(account, own),
+        edited: await create(other, edited),
+        viewed: await create(other, viewed),
+        hidden: await create(account, hidden),
+        others: await create(other),
+      };
+      const { client } = await connectApp(account, [own, edited, viewed]);
+      const rename = async ({ drawing, folder }: typeof items.own) => [
+        await call(client, "rename_drawing", { id: drawing, name: "After" }),
+        await call(client, "rename_folder", { id: folder, name: "After" }),
+      ];
+
+      for (const [team, ids] of [
+        [own, items.own],
+        [edited, items.edited],
+      ] as const) {
+        const link = `${ORIGIN}/edit?team=${team}&file=${
+          ids.drawing.split(":")[1]
+        }`;
+        expect(await rename(ids)).toEqual([
+          { id: ids.drawing, name: "After", link },
+          { id: ids.folder, name: "After" },
+        ]);
+      }
+      for (const { error } of await rename(items.viewed)) {
+        expect(error).toContain("only view");
+      }
+      for (const { error } of await rename(items.hidden)) {
+        expect(error).toContain("hasn't allowed");
+      }
+      const [drawing, folder] = await rename(items.others);
+      expect(drawing.error).toContain("no drawing");
+      expect(folder.error).toContain("no folder");
+      // a team isn't a folder
+      expect(
+        (await call(client, "rename_folder", { id: own, name: "After" })).error,
+      ).toContain("no folder");
+
+      const getNames = (owner: Account, team?: string) =>
+        owner.inStore(async (own, db) => {
+          const store = team ? createStore(db, team, "teams") : own;
+          return [
+            ...(await store.listDrawings()),
+            ...(await store.listFolders()),
+          ].map(({ name }) => name);
+        });
+      expect(await getNames(account, own)).toEqual(["After", "After"]);
+      expect(await getNames(other, edited)).toEqual(["After", "After"]);
+      expect(await getNames(other, viewed)).toEqual(["Before", "Before"]);
+      expect(await getNames(account, hidden)).toEqual(["Before", "Before"]);
+      expect(await getNames(other)).toEqual(["Before", "Before"]);
+    });
+
+    it("doesn't rename what's in the trash", async () => {
+      const account = await signUp();
+      const { client } = await connectApp(account);
+      const { id: folder } = await call(client, "create_folder", { name: "F" });
+      const { id: inner } = await call(client, "create_folder", {
+        name: "Inner",
+        inFolder: folder,
+      });
+      const { id: inside } = await call(client, "create_drawing", {
+        name: "Inside",
+        inFolder: folder,
+        shapes: [],
+      });
+      await account.inStore((store) => store.trash("folder", folder));
+      for (const [tool, id] of [
+        ["rename_drawing", inside],
+        ["rename_folder", folder],
+        ["rename_folder", inner],
+      ] as const) {
+        expect((await call(client, tool, { id, name: "New" })).error).toContain(
+          "in the trash",
+        );
+      }
+      await account.inStore(async (store) => {
+        expect((await store.loadDrawing(inside)).name).toBe("Inside");
+        expect(
+          (await store.listFolders()).map(({ name }) => name).sort(),
+        ).toEqual(["F", "Inner"]);
+      });
     });
 
     it("keeps to what isn't in the trash", async () => {
