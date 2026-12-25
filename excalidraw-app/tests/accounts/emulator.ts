@@ -17,13 +17,30 @@ setAppLogLevel("silent");
 export const FIRESTORE_EMULATOR = process.env.FIRESTORE_EMULATOR_HOST;
 export const DATABASE_EMULATOR = process.env.FIREBASE_DATABASE_EMULATOR_HOST;
 
+const ANONYMOUS_PREFIX = "anonymous-";
+
 const splitHost = (address: string): [string, number] => {
   const [host, port] = address.split(":");
   return [host, Number(port)];
 };
 
+/** as those who sign in with Google are, and those who comment without */
+export const getEmail = (uid: string) => `${uid}@example.com`;
+
 const getOptions = (uid: string | null) =>
-  uid ? { mockUserToken: { sub: uid } } : {};
+  uid
+    ? {
+        mockUserToken: uid.startsWith(ANONYMOUS_PREFIX)
+          ? {
+              sub: uid,
+              firebase: {
+                sign_in_provider: "anonymous" as const,
+                identities: {},
+              },
+            }
+          : { sub: uid, email: getEmail(uid) },
+      }
+    : {};
 
 let appCount = 0;
 const createApp = () =>
@@ -55,6 +72,10 @@ export const connectDatabase = (uid: string | null) => {
   );
   return db;
 };
+
+/** Of someone without an account, who commented. */
+export const newAnonymousUid = () =>
+  `${ANONYMOUS_PREFIX}${Math.random().toString(36).slice(2)}`;
 
 export const newUid = () => `user-${Math.random().toString(36).slice(2)}`;
 

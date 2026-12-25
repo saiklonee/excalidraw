@@ -4,6 +4,9 @@ rules_version = '2';
 // what the site's server does for AI apps, it does as the account's owner.
 // Only a drawing with "share" opens for whoever has its link. The ids in the
 // link can't be guessed, and nobody but the owner can list them.
+//
+// A team's drawings are for its members: "teams/{teamId}/members/{uid}" says
+// who they are, and what they can do.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isName(value) {
@@ -14,9 +17,46 @@ service cloud.firestore {
       return value == null || (value is string && value.size() > 0 && value.size() <= 128);
     }
 
-    match /users/{uid} {
-      function isOwner() {
-        return request.auth != null && request.auth.uid == uid;
+    function isChunkData(data) {
+      return data.keys().hasOnly(['data', 'revision'])
+        && data.data is bytes
+        && data.data.size() <= 900000
+        && data.revision is int;
+    }
+
+    // Those who comment without an account are known to Firebase as well, but
+    // have nothing of their own here.
+    function hasAccount() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isUser(uid) {
+      return hasAccount() && request.auth.uid == uid;
+    }
+
+    // fails for whoever isn't a member, which is as good as "false"
+    function getRole(teamId) {
+      return get(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isTeamOwner(teamId) {
+      return hasAccount() && getRole(teamId) == 'owner';
+    }
+
+    // The folders, drawings and images of an account ("users") or a team
+    // ("teams"). Both have the same rules but for who's meant.
+    match /{space}/{spaceId} {
+      // everything in it
+      function canRead() {
+        return space == 'users'
+          ? isUser(spaceId)
+          : space == 'teams' && hasAccount() && getRole(spaceId) in ['owner', 'editor', 'viewer'];
+      }
+      function canWrite() {
+        return space == 'users'
+          ? isUser(spaceId)
+          : space == 'teams' && hasAccount() && getRole(spaceId) in ['owner', 'editor'];
       }
 
       // the time of this write, or left as it was
@@ -34,11 +74,7 @@ service cloud.firestore {
       }
 
       function isChunk() {
-        let data = request.resource.data;
-        return data.keys().hasOnly(['data', 'revision'])
-          && data.data is bytes
-          && data.data.size() <= 900000
-          && data.revision is int;
+        return isChunkData(request.resource.data);
       }
 
       function isImage() {
@@ -49,16 +85,10 @@ service cloud.firestore {
           && data.createdAt == request.time;
       }
 
-      allow read, delete: if isOwner();
-      allow create, update: if isOwner()
-        && request.resource.data.keys().hasOnly(['displayName', 'createdAt'])
-        && request.resource.data.displayName is string
-        && request.resource.data.displayName.size() <= 100
-        && request.resource.data.createdAt is timestamp;
-
       match /folders/{folderId} {
-        allow read, delete: if isOwner();
-        allow create, update: if isOwner()
+        allow read: if canRead();
+        allow delete: if canWrite();
+        allow create, update: if canWrite()
           && request.resource.data.keys().hasOnly(['name', 'parentId', 'updatedAt', 'trashedAt'])
           && isName(request.resource.data.name)
           && isParentId(request.resource.data.parentId)
@@ -89,23 +119,37 @@ service cloud.firestore {
 
         // for what's below the drawing
         function getShare() {
-          return get(/databases/$(database)/documents/users/$(uid)/drawings/$(drawingId)).data.share;
+          return get(/databases/$(database)/documents/$(space)/$(spaceId)/drawings/$(drawingId)).data.share;
         }
         function canView() {
-          return isOwner() || getShare() in ['view', 'edit'];
+          return canRead() || getShare() in ['view', 'comment', 'edit'];
+        }
+        function canComment() {
+          return canRead() || getShare() in ['comment', 'edit'];
         }
         function canEdit() {
-          return isOwner() || getShare() == 'edit';
+          return canWrite() || getShare() == 'edit';
+        }
+
+        // when the last comment was written
+        function isCommentTime() {
+          let data = request.resource.data;
+          return !('commentedAt' in data)
+            || data.commentedAt == request.time
+            || (resource != null && resource.data.get('commentedAt', null) == data.commentedAt);
         }
 
         function isDrawing() {
           let data = request.resource.data;
-          return data.keys().hasOnly(['name', 'parentId', 'revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt', 'backup', 'share', 'beforeSharing', 'trashedAt'])
+          return data.keys().hasOnly(['name', 'parentId', 'revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt', 'backup', 'share', 'beforeSharing', 'trashedAt', 'commentedAt', 'callURL'])
             && (!('backup' in data) || isBackup(data.backup))
-            && (!('share' in data) || data.share in ['view', 'edit'])
+            && (!('share' in data) || data.share in ['view', 'comment', 'edit'])
             // nobody else opens what's in the trash
             && !('share' in data && 'trashedAt' in data)
             && isTrashTime()
+            && isCommentTime()
+            // others get to open it
+            && (!('callURL' in data) || (data.callURL is string && data.callURL.size() <= 500 && data.callURL.matches('https://.+')))
             && (!('beforeSharing' in data) || isBeforeSharing(data.beforeSharing))
             && isName(data.name)
             && isParentId(data.parentId)
@@ -116,11 +160,12 @@ service cloud.firestore {
             && isWriteTime();
         }
 
-        allow get: if isOwner() || resource.data.share in ['view', 'edit'];
-        allow list, delete: if isOwner();
-        allow create: if isOwner() && isDrawing() && request.resource.data.revision == 1;
+        allow get: if canRead() || resource.data.share in ['view', 'comment', 'edit'];
+        allow list: if canRead();
+        allow delete: if canWrite();
+        allow create: if canWrite() && isDrawing() && request.resource.data.revision == 1;
         // a save has to build on the latest revision
-        allow update: if isOwner() && isDrawing()
+        allow update: if canWrite() && isDrawing()
           && (request.resource.data.revision == resource.data.revision + 1
             || !request.resource.data.diff(resource.data).affectedKeys()
               .hasAny(['revision', 'saveId', 'chunkCount', 'imageIds']));
@@ -130,6 +175,11 @@ service cloud.firestore {
           && request.resource.data.updatedAt == request.time
           && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt']);
+        // goes with a comment
+        allow update: if request.auth != null
+          && (canRead() || resource.data.share in ['comment', 'edit'])
+          && request.resource.data.commentedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['commentedAt']);
 
         match /chunks/{index} {
           allow read: if canView();
@@ -138,34 +188,114 @@ service cloud.firestore {
         }
 
         match /backup/{index} {
-          allow read, delete: if isOwner();
-          allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
+          allow read: if canRead();
+          allow delete: if canWrite();
+          allow create, update: if canWrite() && index.matches('[0-5]') && isChunk();
         }
 
         match /beforeSharing/{index} {
-          allow read, delete: if isOwner();
-          allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
+          allow read: if canRead();
+          allow delete: if canWrite();
+          allow create, update: if canWrite() && index.matches('[0-5]') && isChunk();
+        }
+
+        match /comments/{commentId} {
+          function isAuthor() {
+            return request.auth != null && request.auth.uid == resource.data.authorId;
+          }
+
+          function changesOnly(keys) {
+            return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+          }
+
+          // a place on the canvas, and on a shape if it's on one
+          function isPin() {
+            let data = request.resource.data;
+            return data.threadId == null
+              && data.isResolved == false
+              && data.x is number && data.y is number
+              && (!('element' in data) || (
+                data.element.keys().hasOnly(['id', 'x', 'y'])
+                && data.element.id is string && data.element.id.size() <= 100
+                && data.element.x is number && data.element.y is number));
+          }
+
+          function isReply() {
+            let data = request.resource.data;
+            return data.threadId is string
+              && data.threadId.matches('[A-Za-z0-9]{1,40}')
+              && !data.keys().hasAny(['isResolved', 'x', 'y', 'element'])
+              && get(/databases/$(database)/documents/$(space)/$(spaceId)/drawings/$(drawingId)/comments/$(data.threadId)).data.threadId == null;
+          }
+
+          function isComment() {
+            let data = request.resource.data;
+            return data.keys().hasOnly(['threadId', 'authorId', 'authorName', 'text', 'createdAt', 'isResolved', 'x', 'y', 'element'])
+              && data.authorId == request.auth.uid
+              && data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 50
+              && data.text is string && data.text.size() > 0 && data.text.size() <= 2000
+              && data.createdAt == request.time;
+          }
+
+          allow read: if canComment();
+          allow create: if request.auth != null && canComment() && isComment() && (isPin() || isReply());
+          // Without text it's deleted, but has replies that aren't. Only
+          // whoever wrote it can make it say something else.
+          allow update: if ((isAuthor() && canComment()) || (canWrite() && request.resource.data.text == ''))
+            && changesOnly(['text', 'editedAt'])
+            && request.resource.data.text is string && request.resource.data.text.size() <= 2000
+            && request.resource.data.editedAt == request.time;
+          allow update: if request.auth != null && canComment()
+            && resource.data.threadId == null
+            && changesOnly(['isResolved'])
+            && request.resource.data.isResolved is bool;
+          allow delete: if canWrite() || (isAuthor() && canComment());
         }
 
         // The images of a shared drawing, as those below are the whole
         // account's. Others can add to them, but not change them.
         match /images/{imageId} {
           allow read: if canView();
-          allow update, delete: if isOwner();
+          allow update, delete: if canWrite();
           allow create: if canEdit() && isImage();
 
           match /chunks/{index} {
             allow read: if canView();
-            allow update, delete: if isOwner();
+            allow update, delete: if canWrite();
             allow create: if canEdit() && index.matches('[0-4]') && isChunk();
           }
         }
       }
 
+      match /images/{imageId} {
+        allow read: if canRead();
+        allow delete: if canWrite();
+        allow create, update: if canWrite() && isImage();
+
+        match /chunks/{index} {
+          allow read: if canRead();
+          allow delete: if canWrite();
+          allow create, update: if canWrite() && index.matches('[0-4]') && isChunk();
+        }
+      }
+    }
+
+    match /users/{uid} {
+      function isChunk() {
+        return isChunkData(request.resource.data);
+      }
+
+      allow read, delete: if isUser(uid);
+      allow create, update: if isUser(uid)
+        && request.resource.data.keys().hasOnly(['displayName', 'createdAt'])
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() <= 100
+        && request.resource.data.createdAt is timestamp;
+
       // the shapes to use again, in one document and its chunks
       match /library/main {
-        allow read, delete: if isOwner();
-        allow create, update: if isOwner()
+        allow read, delete: if isUser(uid);
+        allow create, update: if isUser(uid)
           && request.resource.data.keys().hasOnly(['revision', 'chunkCount', 'updatedAt'])
           && request.resource.data.revision == (resource == null ? 1 : resource.data.revision + 1)
           && request.resource.data.chunkCount is int
@@ -173,31 +303,104 @@ service cloud.firestore {
           && request.resource.data.updatedAt == request.time;
 
         match /chunks/{index} {
-          allow read, delete: if isOwner();
-          allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
+          allow read, delete: if isUser(uid);
+          allow create, update: if isUser(uid) && index.matches('[0-5]') && isChunk();
         }
       }
 
       // an AI app that has access
       match /connections/{connectionId} {
-        allow read, delete: if isOwner();
-        allow create, update: if isOwner()
-          && request.resource.data.keys().hasOnly(['name', 'host', 'generation', 'createdAt', 'lastUsedAt'])
+        allow read, delete: if isUser(uid);
+        allow create, update: if isUser(uid)
+          && request.resource.data.keys().hasOnly(['name', 'host', 'generation', 'createdAt', 'lastUsedAt', 'teamIds'])
           && isName(request.resource.data.name)
           && isName(request.resource.data.host)
+          // the teams it may use
+          && (!('teamIds' in request.resource.data)
+            || (request.resource.data.teamIds is list && request.resource.data.teamIds.size() <= 50))
           && request.resource.data.generation is int
           && request.resource.data.createdAt is timestamp
           && request.resource.data.lastUsedAt is timestamp;
       }
 
-      match /images/{imageId} {
-        allow read, delete: if isOwner();
-        allow create, update: if isOwner() && isImage();
+      // which teams they're in, as those can't be searched
+      match /teams/{teamId} {
+        allow read, delete: if isUser(uid);
+        allow create, update: if isUser(uid)
+          && request.resource.data.keys().hasOnly(['joinedAt'])
+          && request.resource.data.joinedAt == request.time;
+      }
 
-        match /chunks/{index} {
-          allow read, delete: if isOwner();
-          allow create, update: if isOwner() && index.matches('[0-4]') && isChunk();
+      // when they last looked at a drawing's comments
+      match /seenComments/{drawingId} {
+        allow read, delete: if isUser(uid);
+        allow create, update: if isUser(uid)
+          && request.resource.data.keys().hasOnly(['seenAt'])
+          && request.resource.data.seenAt == request.time;
+      }
+    }
+
+    match /teams/{teamId} {
+      function isRole(role) {
+        return role in ['editor', 'viewer'];
+      }
+
+      allow get: if hasAccount() && getRole(teamId) in ['owner', 'editor', 'viewer'];
+      allow create: if hasAccount()
+        && teamId.matches('[A-Za-z0-9]{20}')
+        && request.resource.data.keys().hasOnly(['name', 'ownerId', 'createdAt'])
+        && isName(request.resource.data.name)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && getAfter(/databases/$(database)/documents/teams/$(teamId)/members/$(request.auth.uid)).data.role == 'owner';
+      allow update: if isTeamOwner(teamId)
+        && isName(request.resource.data.name)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name']);
+      allow delete: if isTeamOwner(teamId);
+
+      match /members/{memberId} {
+        // of whom the team is, once this write is through
+        function isOwnerAfter() {
+          return getAfter(/databases/$(database)/documents/teams/$(teamId)).data.ownerId == request.auth.uid;
         }
+
+        function isInvited() {
+          let data = request.resource.data;
+          return isRole(data.role)
+            && data.inviteCode is string && data.inviteCode.matches('[A-Za-z0-9]{20,40}')
+            && get(/databases/$(database)/documents/teams/$(teamId)/invites/$(data.inviteCode)).data.role == data.role;
+        }
+
+        allow get: if isUser(memberId) || isTeamOwner(teamId);
+        allow list: if isTeamOwner(teamId);
+        allow create: if isUser(memberId)
+          && request.resource.data.keys().hasOnly(['role', 'name', 'email', 'inviteCode', 'joinedAt'])
+          && request.resource.data.name is string && request.resource.data.name.size() <= 100
+          // so that nobody can pass for someone else
+          && request.resource.data.email == request.auth.token.email
+          && request.resource.data.joinedAt == request.time
+          && (isInvited() || (request.resource.data.role == 'owner' && isOwnerAfter()));
+        // the owner stays the owner
+        allow update: if isTeamOwner(teamId)
+          && resource.data.role != 'owner'
+          && isRole(request.resource.data.role)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']);
+        allow delete: if (isUser(memberId) && resource.data.role != 'owner')
+          || (isTeamOwner(teamId) && resource.data.role != 'owner')
+          // with the team
+          || (isTeamOwner(teamId) && !existsAfter(/databases/$(database)/documents/teams/$(teamId)));
+      }
+
+      // whoever has the code can join
+      match /invites/{code} {
+        allow get: if true;
+        allow list, delete: if isTeamOwner(teamId);
+        allow create, update: if isTeamOwner(teamId)
+          && code.matches('[A-Za-z0-9]{20,40}')
+          && request.resource.data.keys().hasOnly(['role', 'teamName', 'createdAt'])
+          && isRole(request.resource.data.role)
+          && isName(request.resource.data.teamName)
+          && request.resource.data.createdAt is timestamp;
       }
     }
   }

@@ -57,6 +57,93 @@
           "$other": { ".validate": false }
         }
       }
+    },
+    // Who's in a team, as these rules can't read it from Firestore. Whoever
+    // makes the team is its owner, and nobody else knows its id by then.
+    "teams": {
+      "$teamId": {
+        // the owner can only remove all of it, when deleting the team
+        ".write": "auth != null && data.child('ownerId').val() === auth.uid && !newData.exists()",
+        "ownerId": {
+          ".write": "auth != null && auth.token.firebase.sign_in_provider !== 'anonymous' && !data.exists()",
+          ".validate": "newData.val() === auth.uid && $teamId.length === 20"
+        },
+        "invite": {
+          ".write": "auth != null && root.child('teams/' + $teamId + '/ownerId').val() === auth.uid",
+          ".validate": "newData.hasChildren(['code', 'role'])",
+          "code": {
+            ".validate": "newData.isString() && newData.val().length >= 20 && newData.val().length <= 40"
+          },
+          "role": {
+            ".validate": "newData.val() === 'editor' || newData.val() === 'viewer'"
+          },
+          "$other": { ".validate": false }
+        },
+        "members": {
+          ".read": "auth != null && root.child('teams/' + $teamId + '/ownerId').val() === auth.uid",
+          "$memberUid": {
+            // the owner, or whoever joins with the invite's code or leaves
+            ".write": "auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || (auth.uid === $memberUid && (!newData.exists() || (!data.exists() && auth.token.firebase.sign_in_provider !== 'anonymous' && newData.child('code').val() === root.child('teams/' + $teamId + '/invite/code').val() && newData.child('role').val() === root.child('teams/' + $teamId + '/invite/role').val()))))",
+            ".validate": "newData.hasChildren(['role'])",
+            "role": {
+              ".validate": "newData.val() === 'editor' || newData.val() === 'viewer'"
+            },
+            "code": { ".validate": "newData.isString() && newData.val().length <= 40" },
+            "$other": { ".validate": false }
+          }
+        },
+        // as above, for the team's drawings
+        "live": {
+          "$drawingId": {
+            ".read": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').exists())) || data.child('access').exists()",
+            ".write": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').val() === 'editor')) && !newData.exists()",
+            // for whoever has the link
+            "access": {
+              ".write": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').val() === 'editor'))",
+              ".validate": "newData.val() === 'view' || newData.val() === 'edit'"
+            },
+            "members": {
+              "$memberId": {
+                ".write": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').exists())) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').exists()",
+                ".validate": "$memberId.length <= 40 && newData.hasChildren(['name', 'canEdit', 'joinedAt'])",
+                "name": {
+                  ".validate": "newData.isString() && newData.val().length <= 50"
+                },
+                "canEdit": {
+                  ".validate": "newData.isBoolean() && (newData.val() === false || (auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').val() === 'editor')) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').val() === 'edit')"
+                },
+                "joinedAt": {
+                  ".validate": "newData.isNumber() && newData.val() <= now"
+                },
+                "$other": { ".validate": false }
+              }
+            },
+            "pointers": {
+              "$memberId": {
+                ".write": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').val() === 'editor')) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').val() === 'edit'",
+                ".validate": "$memberId.length <= 40 && newData.isString() && newData.val().length <= 5000"
+              }
+            },
+            // what isn't in the saved drawing yet
+            "elements": {
+              "$key": {
+                ".write": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').val() === 'editor')) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').val() === 'edit'",
+                // an older version doesn't replace a newer one: of two with the
+                // same number, the one with the lower nonce stays, as in the editor
+                ".validate": "$key.length <= 300 && newData.hasChildren(['version', 'nonce', 'json']) && (!data.exists() || newData.child('version').val() > data.child('version').val() || (newData.child('version').val() === data.child('version').val() && newData.child('nonce').val() <= data.child('nonce').val()))",
+                "version": { ".validate": "newData.isNumber()" },
+                "nonce": { ".validate": "newData.isNumber()" },
+                "json": {
+                  ".validate": "newData.isString() && newData.val().length <= 1000000"
+                },
+                "$other": { ".validate": false }
+              }
+            },
+            "$other": { ".validate": false }
+          }
+        },
+        "$other": { ".validate": false }
+      }
     }
   }
 }
