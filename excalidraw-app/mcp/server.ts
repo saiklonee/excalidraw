@@ -7,6 +7,12 @@ import { createIconLibrary } from "./iconLibrary";
 // from dist/server.mjs
 const icons = createIconLibrary(new URL("../build/icons/", import.meta.url));
 
+// ahead of the first search, and to show in the log if they're missing
+icons.getCatalog().then(
+  (catalog) => console.info(`${catalog.icons.length} icons ready`),
+  (error) => console.error("There are no icons", error),
+);
+
 export default {
   fetch: (request: Request) =>
     handleRequest(request, {
