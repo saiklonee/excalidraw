@@ -147,6 +147,8 @@ const setup = (initial: OrderedExcalidrawElement[] = []) => {
       onSaveNeeded: vi.fn(),
       onImages: vi.fn(),
       onCollaborators: vi.fn(),
+      onPointer: vi.fn(),
+      onApply: vi.fn(),
       onDisconnected: vi.fn(),
       uploadImage: vi.fn(async (_id: FileId): Promise<void> => {}),
     };
@@ -166,7 +168,8 @@ const setup = (initial: OrderedExcalidrawElement[] = []) => {
         viewBackgroundColor: saved.viewBackgroundColor,
       },
       getScene: () => scene,
-      applyElements: (elements) => {
+      applyElements: (elements, animate) => {
+        handled.onApply(animate);
         scene.elements = elements;
         // as the editor does
         setTimeout(() => session.syncLocal(scene));
@@ -579,30 +582,125 @@ describe("a live session", () => {
     expect(bob.session.getTurn()).toBe("saved");
   });
 
-  it("should show who's there, with their pointers", async () => {
+  it("should show who's there, with the path their pointers take", async () => {
     const { join } = setup();
     const alice = join("alice", { isOwner: true });
     const bob = join("bob");
     await wait();
-    bob.session.setPointer({
-      pointer: { x: 1.23456, y: 2, tool: "pointer" },
-      button: "down",
-      selectedElementIds: { a: true },
-    });
+    bob.scene.appState.selectedElementIds = { a: true };
+    for (let x = 0; x <= 60; x++) {
+      bob.session.setPointer({ x, y: 2.001, tool: "pointer" }, "up");
+      await wait(16);
+    }
     await wait();
-    const collaborators = alice.onCollaborators.mock.lastCall![0];
-    expect([...collaborators.values()]).toEqual([
-      {
-        id: "bob",
-        username: "bob",
-        pointer: { x: 1.2, y: 2, tool: "pointer" },
-        button: "down",
-        selectedElementIds: { a: true },
-      },
+    expect([...alice.onCollaborators.mock.lastCall![0].values()]).toEqual([
+      { id: "bob", username: "bob", selectedElementIds: { a: true } },
     ]);
+    // the list of people is only told anew if it changes
+    expect(alice.onCollaborators.mock.calls.length).toBeLessThan(6);
+
+    const updates = alice.onPointer.mock.calls.map(([id, update]) => {
+      expect(id).toBe("bob");
+      return update;
+    });
+    // about 30 a second, which together have nearly all of the path
+    expect(updates.length).toBeGreaterThan(20);
+    expect(updates.length).toBeLessThan(40);
+    const samples = updates.flatMap(({ samples }) => samples);
+    expect(samples.length).toBeGreaterThan(50);
+    expect(samples.every(({ t }, i) => i === 0 || t > samples[i - 1].t)).toBe(
+      true,
+    );
+    expect(updates[updates.length - 1]).toMatchObject({
+      pointer: { x: 60, y: 2, tool: "pointer" },
+      button: "up",
+    });
+    // nobody is told of their own
+    expect(bob.onPointer).not.toHaveBeenCalled();
+
     bob.session.close();
     await wait();
     expect(alice.onCollaborators.mock.lastCall![0].size).toBe(0);
+  });
+
+  it("should show a pointer right before what it moves", async () => {
+    const { join } = setup([box("a", { x: 0 })]);
+    const alice = join("alice", { isOwner: true });
+    const bob = join("bob");
+    await wait();
+    const order: string[] = [];
+    alice.onPointer.mockImplementation((_id, { pointer }) => {
+      order.push(`pointer ${pointer.x}`);
+    });
+    alice.onApply.mockImplementation(() => order.push("shape"));
+    for (let x = 1; x <= 30; x++) {
+      bob.session.setPointer({ x, y: 0, tool: "pointer" }, "down");
+      bob.change("a", { x });
+      await wait(16);
+    }
+    await wait();
+    expect(alice.get()).toEqual({ a: 30 });
+    const shapes = order.filter((event) => event === "shape").length;
+    // about 30 a second
+    expect(shapes).toBeGreaterThan(9);
+    expect(alice.onApply).toHaveBeenCalledWith({ collaboratorId: "bob" });
+    const withScene = alice.onPointer.mock.calls.filter(
+      ([, update]) => update.withScene,
+    );
+    expect(withScene.length).toBeGreaterThan(9);
+    expect(order[order.indexOf("shape") - 1]).toMatch(/^pointer/);
+  });
+
+  it("should show a pointer that's there before its owner is", async () => {
+    const { room, join } = setup();
+    const alice = join("alice", { isOwner: true });
+    await wait();
+    const handlers = room.connected.get("alice")!;
+    const pointer = '{"x":1,"y":2,"tool":"laser","button":"down"}';
+    handlers.onPointer("bob", pointer);
+    expect(alice.onPointer).not.toHaveBeenCalled();
+    join("bob");
+    await wait();
+    expect(alice.onPointer.mock.calls).toEqual([
+      [
+        "bob",
+        {
+          // from a tab with the version before: without samples
+          pointer: { x: 1, y: 2, tool: "laser" },
+          button: "down",
+          samples: [],
+          withScene: false,
+        },
+      ],
+    ]);
+  });
+
+  it("should not mind pointers that make no sense", async () => {
+    const { room, join } = setup();
+    const alice = join("alice", { isOwner: true });
+    join("bob");
+    await wait();
+    const { onPointer } = room.connected.get("alice")!;
+    for (const json of [
+      "",
+      "null",
+      "[]",
+      '{"x":"1","y":2}',
+      '{"x":1e999,"y":2}',
+    ]) {
+      onPointer("bob", json);
+    }
+    expect(alice.onPointer).not.toHaveBeenCalled();
+    onPointer(
+      "bob",
+      '{"x":1,"y":2,"selected":5,"samples":[[1,2],["a",1,2],[5,1,2],null],"lassoOrigin":{"x":1}}',
+    );
+    expect(alice.onPointer.mock.lastCall![1]).toEqual({
+      pointer: { x: 1, y: 2, tool: "pointer" },
+      button: "up",
+      samples: [{ t: 5, x: 1, y: 2 }],
+      withScene: false,
+    });
   });
 
   it("should let the owner save, else who came first and can edit", () => {

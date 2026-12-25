@@ -13,12 +13,18 @@ import {
   newElementWith,
 } from "@excalidraw/element";
 import { arrayToMap, randomInteger } from "@excalidraw/common";
+import {
+  COLLAB_UPDATE_INTERVAL,
+  PointerBatcher,
+} from "@excalidraw/excalidraw/pointerBatcher";
 
 import type {
   ExcalidrawElement,
   FileId,
   OrderedExcalidrawElement,
 } from "@excalidraw/element/types";
+import type { PointerBatch } from "@excalidraw/excalidraw/pointerBatcher";
+import type { CollaboratorPointerUpdate } from "@excalidraw/excalidraw/remoteCursors";
 import type {
   AppState,
   Collaborator,
@@ -50,23 +56,32 @@ export const LIVE_SAVE_ID_PREFIX = "live:";
 export const MIN_SAVE_INTERVAL = 10_000;
 /** if nothing on the list was saved for so long, someone else saves */
 export const TAKE_OVER_DELAY = 30_000;
-const MIN_SEND_INTERVAL = 100;
+const MIN_SEND_INTERVAL = COLLAB_UPDATE_INTERVAL;
+/** what the editor changes once a frame leaves with the change, not before */
+const SEND_EARLY = 4;
+const SEND_LATE = 8;
 const MAX_SEND_INTERVAL = 1000;
 /** large changes are sent less often */
 const SENT_CHARACTERS_PER_MS = 100;
 /** how soon to try again with what couldn't be sent */
 const HELD_RETRY_DELAY = 5000;
 const RECEIVE_DELAY = 16;
-const POINTER_INTERVAL = 100;
 const MAX_WAIT_FOR_ANSWER = 5000;
 const SETTLE_TIMEOUT = 2000;
 /** what database.rules.json allows */
 const MAX_ENTRY_LENGTH = 1_000_000;
 const MAX_POINTER_LENGTH = 5000;
 const MAX_SELECTED = 50;
+/** more only pile up if the browser was busy */
+const MAX_SAMPLES = 50;
 
 /** can't be an element's key, see `getKey` */
 const BACKGROUND_KEY = "%background";
+
+type MemberPointer = {
+  update: CollaboratorPointerUpdate;
+  selectedIds: string[];
+};
 
 type LiveScene = {
   /** deleted ones included */
@@ -81,7 +96,11 @@ type LiveSessionOptions = {
   saved: { versions: Versions; viewBackgroundColor: string | undefined };
   /** the drawing as it is now */
   getScene: () => LiveScene;
-  applyElements: (elements: OrderedExcalidrawElement[]) => void;
+  /** `animate` those that a member, if it's known which, just changed */
+  applyElements: (
+    elements: OrderedExcalidrawElement[],
+    animate?: true | { collaboratorId: SocketId },
+  ) => void;
   applyBackground: (color: string) => void;
   isImageUploaded: (id: FileId) => boolean;
   /** fails if it can't be uploaded (yet) */
@@ -96,7 +115,9 @@ type LiveSessionOptions = {
    */
   onConnected: () => Promise<void>;
   onDisconnected: () => void;
+  /** who's there and what they selected, but not where their pointers are */
   onCollaborators: (collaborators: Map<SocketId, Collaborator>) => void;
+  onPointer: (id: SocketId, update: CollaboratorPointerUpdate) => void;
 };
 
 /** Element ids can have characters that aren't allowed in a key. */
@@ -121,6 +142,57 @@ const parseElement = (
       element.versionNonce === nonce
       ? element
       : null;
+  } catch {
+    return null;
+  }
+};
+
+const isPoint = (value: any): value is { x: number; y: number } =>
+  Number.isFinite(value?.x) && Number.isFinite(value?.y);
+
+/** Anyone with the link can write one, so nothing about it is certain. */
+const parsePointer = (json: string): MemberPointer | null => {
+  try {
+    const value = JSON.parse(json);
+    if (!isPoint(value)) {
+      return null;
+    }
+    const { x, y } = value;
+    const {
+      tool,
+      button,
+      selected,
+      samples,
+      withScene,
+      selectionBoxOrigin,
+      lassoOrigin,
+    } = value as Record<string, any>;
+    return {
+      update: {
+        pointer: {
+          x,
+          y,
+          tool: tool === "laser" ? "laser" : "pointer",
+          ...(isPoint(selectionBoxOrigin) && { selectionBoxOrigin }),
+          ...(isPoint(lassoOrigin) && { lassoOrigin }),
+        },
+        button: button === "down" ? "down" : "up",
+        // tabs that were opened before there were samples send none
+        samples: (Array.isArray(samples) ? samples : [])
+          .slice(-MAX_SAMPLES)
+          .filter(
+            (sample) =>
+              Array.isArray(sample) &&
+              sample.length === 3 &&
+              sample.every(Number.isFinite),
+          )
+          .map(([t, x, y]) => ({ t, x, y })),
+        withScene: withScene === true,
+      },
+      selectedIds: (Array.isArray(selected) ? selected : [])
+        .slice(0, MAX_SELECTED)
+        .map(String),
+    };
   } catch {
     return null;
   }
@@ -178,6 +250,8 @@ export class LiveSession {
   private received = new Set<string>();
 
   private sendTimer: ReturnType<typeof setTimeout> | null = null;
+  /** whether the timer is only for what else comes at the same time */
+  private isSendDue = false;
   private sendInterval = MIN_SEND_INTERVAL;
   private lastSentAt = 0;
   private receiveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -185,10 +259,15 @@ export class LiveSession {
   private hasTakenOver = false;
 
   private members: LiveMember[] = [];
-  private pointers = new Map<string, Partial<Collaborator>>();
-  private pointer: string | null = null;
-  private sentPointer: string | null = null;
-  private pointerTimer: ReturnType<typeof setTimeout> | null = null;
+  /** those that `onCollaborators` was told about */
+  private shownMembers = new Set<string>();
+  /** the latest of each */
+  private pointers = new Map<string, MemberPointer>();
+  /** they belong to changes that are about to be shown, see `onPointer` */
+  private receivedPointers: [string, CollaboratorPointerUpdate][] = [];
+  private pointerBatcher = new PointerBatcher((batch) =>
+    this.sendPointer(batch),
+  );
 
   constructor(private options: LiveSessionOptions) {
     this.canEdit = options.canEdit;
@@ -211,12 +290,12 @@ export class LiveSession {
       this.sendTimer,
       this.receiveTimer,
       this.takeOverTimer,
-      this.pointerTimer,
     ]) {
       clearTimeout(timer ?? undefined);
     }
     // what was drawn just before leaving
     this.send();
+    this.pointerBatcher.reset();
     this.channel.close();
   };
 
@@ -372,9 +451,12 @@ export class LiveSession {
     this.syncLocal(this.options.getScene());
   };
 
-  private apply(elements: OrderedExcalidrawElement[]) {
+  private apply(
+    elements: OrderedExcalidrawElement[],
+    animate?: true | { collaboratorId: SocketId },
+  ) {
     this.previous = arrayToMap(elements);
-    this.options.applyElements(elements);
+    this.options.applyElements(elements, animate);
   }
 
   private setBackground(value: string) {
@@ -503,12 +585,25 @@ export class LiveSession {
   }
 
   private scheduleSend() {
-    if (this.isReady && !this.isClosed) {
-      this.sendTimer ??= setTimeout(() => {
-        this.sendTimer = null;
-        this.send();
-      }, this.sendInterval);
+    if (!this.isReady || this.isClosed) {
+      return;
     }
+    const wait = this.lastSentAt + this.sendInterval - Date.now();
+    const isDue = wait <= SEND_EARLY;
+    if (isDue && !this.isSendDue) {
+      clearTimeout(this.sendTimer ?? undefined);
+      this.sendTimer = null;
+    }
+    this.isSendDue = isDue;
+    // even if it's due, there may be more to come of the same change
+    this.sendTimer ??= setTimeout(
+      () => {
+        this.sendTimer = null;
+        this.isSendDue = false;
+        this.send();
+      },
+      isDue ? 0 : wait + SEND_LATE,
+    );
   }
 
   private send() {
@@ -516,6 +611,8 @@ export class LiveSession {
       return;
     }
     this.lastSentAt = Date.now();
+    // first, so that others show it together with what it moves
+    this.pointerBatcher.flush();
     const elements = arrayToMap(this.options.getScene().elements);
     this.held.clear();
     let sentCharacters = 0;
@@ -557,7 +654,8 @@ export class LiveSession {
     }
     this.sendInterval = Math.min(
       MAX_SEND_INTERVAL,
-      MIN_SEND_INTERVAL + sentCharacters / SENT_CHARACTERS_PER_MS,
+      // small ones keep pace with the pointer, see `PointerBatcher.flush`
+      Math.max(MIN_SEND_INTERVAL, sentCharacters / SENT_CHARACTERS_PER_MS),
     );
   }
 
@@ -602,11 +700,12 @@ export class LiveSession {
     if (!isConnected) {
       this.members = [];
       this.pointers.clear();
+      this.receivedPointers = [];
+      this.pointerBatcher.reset();
       this.updateCollaborators();
       this.options.onDisconnected();
       return;
     }
-    this.sentPointer = null;
     this.options
       .onConnected()
       // then it's merged with the next version that's saved
@@ -652,6 +751,10 @@ export class LiveSession {
   /** Several usually arrive at once. */
   private receive(key: string) {
     this.received.add(key);
+    this.scheduleReceive();
+  }
+
+  private scheduleReceive() {
     this.receiveTimer ??= setTimeout(() => {
       this.receiveTimer = null;
       this.applyReceived();
@@ -666,6 +769,16 @@ export class LiveSession {
   }
 
   private applyReceived() {
+    const pointers = this.receivedPointers;
+    this.receivedPointers = [];
+    for (const [memberId, update] of pointers) {
+      this.showPointer(memberId, update);
+    }
+    const changedBy = new Set(
+      pointers
+        .filter(([, { withScene }]) => withScene)
+        .map(([memberId]) => memberId),
+    );
     const elements: ExcalidrawElement[] = [];
     for (const key of this.received) {
       const entry = this.entries.get(key);
@@ -721,7 +834,13 @@ export class LiveSession {
     if (imageIds.length) {
       this.options.onImages(imageIds);
     }
-    this.apply(merged.elements);
+    const [collaboratorId] = changedBy;
+    this.apply(
+      merged.elements,
+      changedBy.size === 1
+        ? { collaboratorId: collaboratorId as SocketId }
+        : true,
+    );
   }
 
   private receiveBackground({ version, nonce, json }: LiveEntry) {
@@ -749,76 +868,113 @@ export class LiveSession {
     this.checkSaving();
   };
 
-  private onPointer = (memberId: string, pointer: string | null) => {
-    if (pointer === null) {
-      this.pointers.delete(memberId);
-    } else {
-      try {
-        const { x, y, tool, button, selected } = JSON.parse(pointer);
-        if (typeof x !== "number" || typeof y !== "number") {
-          return;
-        }
-        this.pointers.set(memberId, {
-          pointer: { x, y, tool: tool === "laser" ? "laser" : "pointer" },
-          button: button === "down" ? "down" : "up",
-          selectedElementIds: Object.fromEntries(
-            (Array.isArray(selected) ? selected : []).map((id) => [
-              String(id),
-              true as const,
-            ]),
-          ),
-        });
-      } catch {
-        return;
-      }
+  private onPointer = (memberId: string, json: string | null) => {
+    if (memberId === this.channel?.memberId) {
+      return;
     }
-    this.updateCollaborators();
+    if (json === null) {
+      this.pointers.delete(memberId);
+      return;
+    }
+    const pointer = parsePointer(json);
+    if (!pointer) {
+      return;
+    }
+    const previous = this.pointers.get(memberId);
+    this.pointers.set(memberId, pointer);
+    if (!this.shownMembers.has(memberId)) {
+      // it's shown once they are
+      return;
+    }
+    if ((previous?.selectedIds ?? []).join() !== pointer.selectedIds.join()) {
+      this.updateCollaborators();
+    }
+    if (
+      pointer.update.withScene ||
+      this.receivedPointers.some(([id]) => id === memberId)
+    ) {
+      // What it moves comes right behind, and is shown a moment later: with
+      // that, the pointer stays on it.
+      this.receivedPointers.push([memberId, pointer.update]);
+      this.scheduleReceive();
+    } else {
+      this.showPointer(memberId, pointer.update);
+    }
   };
+
+  private showPointer(memberId: string, update: CollaboratorPointerUpdate) {
+    if (!this.isClosed && this.shownMembers.has(memberId)) {
+      this.options.onPointer(memberId as SocketId, update);
+    }
+  }
 
   private updateCollaborators() {
     if (this.isClosed) {
       return;
     }
+    const others = this.members.filter(
+      ({ id }) => id !== this.channel.memberId,
+    );
     this.options.onCollaborators(
       new Map(
-        this.members
-          .filter(({ id }) => id !== this.channel.memberId)
-          .map(({ id, name }) => [
-            id as SocketId,
-            { id, username: name, ...this.pointers.get(id) },
-          ]),
+        others.map(({ id, name }) => [
+          id as SocketId,
+          {
+            id,
+            username: name,
+            selectedElementIds: Object.fromEntries(
+              (this.pointers.get(id)?.selectedIds ?? []).map((selected) => [
+                selected,
+                true as const,
+              ]),
+            ),
+          },
+        ]),
       ),
     );
+    const previous = this.shownMembers;
+    this.shownMembers = new Set(others.map(({ id }) => id));
+    for (const id of this.shownMembers) {
+      const pointer = this.pointers.get(id);
+      if (pointer && !previous.has(id)) {
+        this.showPointer(id, pointer.update);
+      }
+    }
   }
 
-  setPointer = ({
-    pointer: { x, y, tool },
-    button,
-    selectedElementIds,
-  }: {
-    pointer: CollaboratorPointer;
-    button: "up" | "down";
-    selectedElementIds: AppState["selectedElementIds"];
-  }) => {
-    this.pointer = JSON.stringify({
-      x: Math.round(x * 10) / 10,
-      y: Math.round(y * 10) / 10,
+  /** Call with each move, in scene coordinates. */
+  setPointer = (pointer: CollaboratorPointer, button: "up" | "down") => {
+    if (this.canEdit && this.hasConnection && this.members.length > 1) {
+      this.pointerBatcher.push(pointer, button);
+    }
+  };
+
+  /** Call before timers get slow, as in a tab in the background. */
+  restPointer = () => this.pointerBatcher.stop();
+
+  private sendPointer({ pointer, button, samples, withScene }: PointerBatch) {
+    if (!this.hasConnection) {
+      return;
+    }
+    const { x, y, tool, selectionBoxOrigin, lassoOrigin } = pointer;
+    const { selectedElementIds } = this.options.getScene().appState;
+    const message = {
+      x,
+      y,
       tool,
       button,
       selected: Object.keys(selectedElementIds).slice(0, MAX_SELECTED),
-    });
-    this.pointerTimer ??= setTimeout(() => {
-      this.pointerTimer = null;
-      if (
-        this.hasConnection &&
-        this.canEdit &&
-        this.members.length > 1 &&
-        this.pointer !== this.sentPointer &&
-        this.pointer!.length <= MAX_POINTER_LENGTH
-      ) {
-        this.sentPointer = this.pointer;
-        this.channel.setPointer(this.pointer!);
-      }
-    }, POINTER_INTERVAL);
-  };
+      samples: samples
+        .slice(-MAX_SAMPLES)
+        .map((sample) => [sample.t, sample.x, sample.y]),
+      ...(withScene && { withScene }),
+      ...(selectionBoxOrigin && { selectionBoxOrigin }),
+      ...(lassoOrigin && { lassoOrigin }),
+    };
+    let json = JSON.stringify(message);
+    if (json.length > MAX_POINTER_LENGTH) {
+      json = JSON.stringify({ ...message, selected: [] });
+    }
+    this.channel.setPointer(json);
+  }
 }

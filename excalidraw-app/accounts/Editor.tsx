@@ -30,7 +30,10 @@ import type {
 } from "@excalidraw/element/types";
 import type {
   BinaryFileData,
+  Collaborator,
+  ExcalidrawImperativeAPI,
   ExcalidrawProps,
+  SocketId,
 } from "@excalidraw/excalidraw/types";
 
 import { useAppLangCode } from "../app-language/language-state";
@@ -234,7 +237,13 @@ export const Editor = (props: EditorProps) => {
         elements?: OrderedExcalidrawElement[];
         viewBackgroundColor?: string;
       },
-      captureUpdate: typeof CaptureUpdateAction[keyof typeof CaptureUpdateAction] = CaptureUpdateAction.NEVER,
+      {
+        captureUpdate = CaptureUpdateAction.NEVER,
+        animateTransforms,
+      }: Pick<
+        Parameters<ExcalidrawImperativeAPI["updateScene"]>[0],
+        "captureUpdate" | "animateTransforms"
+      > = {},
     ) => {
       if (!sceneRef.current) {
         return;
@@ -256,6 +265,7 @@ export const Editor = (props: EditorProps) => {
               ? undefined
               : { viewBackgroundColor },
           captureUpdate,
+          animateTransforms,
         });
         if (elements) {
           sceneRef.current.elements =
@@ -272,6 +282,7 @@ export const Editor = (props: EditorProps) => {
     loadImages(imageIds);
   };
 
+  const collaboratorsRef = useRef(new Map<SocketId, Collaborator>());
   const live = useLive({
     store,
     drawingId: drawing.id,
@@ -303,9 +314,22 @@ export const Editor = (props: EditorProps) => {
     },
     onImages: addSavedImages,
     onCollaborators: (collaborators) => {
+      collaboratorsRef.current = collaborators;
       if (excalidrawAPI && !excalidrawAPI.isDestroyed) {
         excalidrawAPI.updateScene({ collaborators });
       }
+    },
+    // straight to the canvas, which plays the movement back smoothly
+    onPointer: (id, update) => {
+      if (!excalidrawAPI || excalidrawAPI.isDestroyed) {
+        return;
+      }
+      const collaborators = collaboratorsRef.current;
+      if (excalidrawAPI.getAppState().collaborators !== collaborators) {
+        // e.g. after opening a file, the editor starts over without them
+        excalidrawAPI.updateScene({ collaborators });
+      }
+      excalidrawAPI.updateCollaboratorPointer(id, update);
     },
   });
   const { sessionRef, saverOptions, setSynced } = live;
@@ -547,7 +571,7 @@ export const Editor = (props: EditorProps) => {
           parseScene(json).elements,
         ),
       },
-      CaptureUpdateAction.IMMEDIATELY,
+      { captureUpdate: CaptureUpdateAction.IMMEDIATELY },
     );
     loadImages(version.imageIds);
   };
@@ -707,14 +731,10 @@ export const Editor = (props: EditorProps) => {
         fontProviders={fontProviders}
         initialData={initialData}
         onChange={onChange}
-        onPointerUpdate={({ pointer, button }) => {
-          if (excalidrawAPI) {
-            sessionRef.current?.setPointer({
-              pointer,
-              button,
-              selectedElementIds:
-                excalidrawAPI.getAppState().selectedElementIds,
-            });
+        onPointerUpdate={({ pointer, button, pointersMap }) => {
+          // two fingers move the canvas
+          if (pointersMap.size < 2) {
+            sessionRef.current?.setPointer(pointer, button);
           }
         }}
         isCollaborating={share !== null}

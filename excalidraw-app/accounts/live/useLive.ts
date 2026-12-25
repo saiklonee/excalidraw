@@ -7,6 +7,7 @@ import type {
   FileId,
   OrderedExcalidrawElement,
 } from "@excalidraw/element/types";
+import type { CollaboratorPointerUpdate } from "@excalidraw/excalidraw/remoteCursors";
 import type {
   AppState,
   Collaborator,
@@ -58,15 +59,19 @@ type LiveOptions = {
   loaded: { json: string; revision: number; isDraft: boolean };
   getSaver: () => SceneSaver | null;
   getScene: () => Scene;
-  applyScene: (changes: {
-    elements?: OrderedExcalidrawElement[];
-    viewBackgroundColor?: string;
-  }) => void;
+  applyScene: (
+    changes: {
+      elements?: OrderedExcalidrawElement[];
+      viewBackgroundColor?: string;
+    },
+    options?: { animateTransforms?: boolean | { collaboratorId: SocketId } },
+  ) => void;
   /** a version that was saved elsewhere is now part of the drawing here */
   onMerged: (drawing: Drawing, hasUnsaved: boolean) => void;
   /** others use these images */
   onImages: (ids: FileId[]) => void;
   onCollaborators: (collaborators: Map<SocketId, Collaborator>) => void;
+  onPointer: (id: SocketId, update: CollaboratorPointerUpdate) => void;
 };
 
 export const useLive = (options: LiveOptions) => {
@@ -190,7 +195,8 @@ export const useLive = (options: LiveOptions) => {
           appState: appState as AppState,
         };
       },
-      applyElements: (elements) => optionsRef.current.applyScene({ elements }),
+      applyElements: (elements, animateTransforms) =>
+        optionsRef.current.applyScene({ elements }, { animateTransforms }),
       applyBackground: (viewBackgroundColor) =>
         optionsRef.current.applyScene({ viewBackgroundColor }),
       isImageUploaded: (id) => getSaver()?.isUploaded(id) ?? false,
@@ -214,6 +220,7 @@ export const useLive = (options: LiveOptions) => {
       onDisconnected: () => setIsConnected(false),
       onCollaborators: (collaborators) =>
         optionsRef.current.onCollaborators(collaborators),
+      onPointer: (id, update) => optionsRef.current.onPointer(id, update),
     });
     sessionRef.current = session;
 
@@ -280,6 +287,7 @@ export const useLive = (options: LiveOptions) => {
     const onVisibilityChange = () => {
       clearTimeout(timer);
       if (document.visibilityState === "hidden") {
+        sessionRef.current?.restPointer();
         timer = setTimeout(async () => {
           await optionsRef.current.getSaver()?.flush();
           if (document.visibilityState === "hidden") {
