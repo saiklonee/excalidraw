@@ -152,7 +152,5 @@
   "buildCommand": "VITE_APP_DISABLE_SENTRY=true pnpm build && pnpm build:mcp",
   "outputDirectory": "excalidraw-app/build",
   "installCommand": "pnpm install --frozen-lockfile --config.confirm-modules-purge=false",
-  "regions": [
-    "bom1"
-  ]
+  "regions": ["bom1"]
 }
