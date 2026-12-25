@@ -131,12 +131,13 @@ const STATUS_LABELS: Record<SaveStatus["type"], string> = {
 };
 
 /**
- * `owner` for one's own drawings, else `guest` for someone's shared one. That
- * one can be changed as well if it's shared for editing.
+ * `owner` for one's own drawings, and a team's for those who can change them.
+ * `viewer` for the team's other members, and `guest` for whoever has the link:
+ * they can change the drawing as well if it's shared for editing.
  */
 type EditorProps = {
   loaded: LoadedDrawing;
-  /** of the drawing's owner */
+  /** of the account or team that has the drawing */
   store: AccountStore;
   /** what others see, if the drawing is shared */
   memberName: string;
@@ -148,10 +149,19 @@ type EditorProps = {
 } & (
   | {
       role: "owner";
+      /** of whoever's signed in */
+      accountStore: AccountStore;
       drafts: Drafts;
       library: AccountLibrary;
       onMoved: (id: string) => void;
       isShareDialogOpen: boolean;
+    }
+  | {
+      role: "viewer";
+      accountStore: AccountStore;
+      library: AccountLibrary;
+      /** it was deleted */
+      onClosed: () => void;
     }
   | {
       role: "guest";
@@ -165,6 +175,10 @@ export const Editor = (props: EditorProps) => {
   const { loaded, store, memberName, theme, editorTheme, onThemeChange } =
     props;
   const isOwner = props.role === "owner";
+  /** they signed in, and it's theirs or their team's */
+  const isMember = props.role !== "guest";
+  const accountStore = props.role === "guest" ? null : props.accountStore;
+  const teamId = store.space === "teams" ? store.id : null;
   // as of the latest render, for what's set up once
   const propsRef = useRef(props);
   propsRef.current = props;
@@ -218,9 +232,11 @@ export const Editor = (props: EditorProps) => {
     ? loaded.share
     : null;
   const canEdit = isOwner || share === "edit";
-  const canComment = isOwner || share === "edit" || share === "comment";
-  const callURL = isLatest && share ? latest.callURL : null;
-  /** also while sharing is being turned on */
+  const canComment = isMember || share === "edit" || share === "comment";
+  /** others may have it open, too */
+  const isShared = share !== null || teamId !== null;
+  const callURL = isLatest && isShared ? latest.callURL : null;
+  /** with a link; also while that is being turned on */
   const isSharedRef = useRef(share !== null);
   isSharedRef.current ||= share !== null;
 
@@ -231,7 +247,7 @@ export const Editor = (props: EditorProps) => {
         ids
           .filter((id) => !(id in loadedIds))
           .map((id) =>
-            (isOwner
+            (isMember
               ? store.loadImage(id as FileId, drawing.id)
               : store.loadSharedImage(id as FileId, drawing.id)
             ).catch((error) => {
@@ -251,7 +267,7 @@ export const Editor = (props: EditorProps) => {
         );
       }
     },
-    [excalidrawAPI, store, isOwner, drawing.id],
+    [excalidrawAPI, store, isMember, drawing.id],
   );
 
   const applyScene = useCallback(
@@ -367,7 +383,7 @@ export const Editor = (props: EditorProps) => {
         ? store
         : {
             ...store,
-            // guests can't have one, and are told that it's gone
+            // others can't have one, and are told that it's gone
             createDrawing: () => Promise.reject(new DrawingMissingError()),
           },
       drafts:
@@ -447,14 +463,16 @@ export const Editor = (props: EditorProps) => {
 
   useHandleLibrary({
     excalidrawAPI,
-    ...(props.role === "owner"
+    ...(props.role !== "guest"
       ? { adapter: props.library }
       : {
           adapter: LibraryIndexedDBAdapter,
           migrationAdapter: LibraryLocalStorageMigrationAdapter,
         }),
   });
-  const libraryOffer = useLibraryOffer(isOwner ? store.id : null);
+  const libraryOffer = useLibraryOffer(
+    isOwner && accountStore ? accountStore.id : null,
+  );
 
   useEffect(() => {
     if (excalidrawAPI && loaded.accountImageIds.length) {
@@ -468,14 +486,18 @@ export const Editor = (props: EditorProps) => {
         drawing.id,
         (latest) => {
           setLatest(latest);
-          if (propsRef.current.role === "guest" && !latest?.share) {
-            propsRef.current.onClosed();
+          const { current: props } = propsRef;
+          if (
+            (props.role === "guest" && !latest?.share) ||
+            (props.role === "viewer" && !latest)
+          ) {
+            props.onClosed();
           }
         },
         (error: any) => {
           console.error(error);
           if (
-            propsRef.current.role === "guest" &&
+            propsRef.current.role !== "owner" &&
             error?.code === "permission-denied"
           ) {
             propsRef.current.onClosed();
@@ -485,24 +507,21 @@ export const Editor = (props: EditorProps) => {
     [store, drawing.id],
   );
 
-  const guestName = isOwner ? null : latest?.name;
+  // others may rename it
+  const latestName = isLatest && (!isOwner || teamId) ? latest.name : null;
   useEffect(() => {
-    if (guestName) {
-      setDrawing((drawing) => ({ ...drawing, name: guestName }));
+    if (latestName) {
+      saverRef.current?.setName(latestName);
+      setDrawing((drawing) => ({ ...drawing, name: latestName }));
     }
-  }, [guestName]);
+  }, [latestName]);
 
   // Shows changes that were saved elsewhere, e.g. by an AI app. If there are
-  // changes here that aren't saved yet, saving them sorts it out. For shared
-  // drawings it's done in `useLive`.
+  // changes here that aren't saved yet, saving them sorts it out. For drawings
+  // that others may have open it's done in `useLive`.
   const isSaved = status.type === "saved";
   useEffect(() => {
-    if (
-      !excalidrawAPI ||
-      !isSaved ||
-      latest?.id !== drawing.id ||
-      latest.share
-    ) {
+    if (!excalidrawAPI || !isSaved || latest?.id !== drawing.id || isShared) {
       return;
     }
     let isCurrent = true;
@@ -570,6 +589,7 @@ export const Editor = (props: EditorProps) => {
     store,
     drawing.id,
     isSaved,
+    isShared,
     latest,
     loadImages,
     applyScene,
@@ -582,7 +602,7 @@ export const Editor = (props: EditorProps) => {
     isOn: canComment,
     authorName: memberName,
     commentedAt: isLatest ? latest.commentedAt : null,
-    seenStore: isOwner ? store : null,
+    seenStore: accountStore,
   });
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -701,8 +721,8 @@ export const Editor = (props: EditorProps) => {
         return;
       }
     }
-    navigate(getDashboardURL(loaded.drawing.parentId));
-  }, [loaded, sessionRef]);
+    navigate(getDashboardURL(loaded.drawing.parentId, teamId));
+  }, [loaded, teamId, sessionRef]);
 
   const changeShare = async (newShare: Share | null) => {
     const saver = saverRef.current;
@@ -713,25 +733,28 @@ export const Editor = (props: EditorProps) => {
     if (newShare) {
       if (newShare !== "edit" && share === "edit") {
         // first where others could still change something
-        await setLiveAccess(store.id, drawing.id, newShare);
+        await setLiveAccess(store, drawing.id, newShare);
       }
       isSharedRef.current = true;
       await saver.flush();
       await store.setShare(drawing.id, newShare);
       // connecting does it as well, but the owner may leave before that
-      await setLiveAccess(store.id, drawing.id, newShare).catch(console.error);
+      await setLiveAccess(store, drawing.id, newShare).catch(console.error);
       return;
     }
-    // what others did last has to be in the account before they're shut out
-    const revision = saver.getRevision();
-    await session?.settle();
-    await saver.flush({ force: true });
-    if (saver.getRevision() === revision) {
-      throw new Error("The drawing couldn't be saved");
+    if (!teamId) {
+      // What others did last has to be in the account before they're shut out.
+      // In a team, it stays where the other members have it, too.
+      const revision = saver.getRevision();
+      await session?.settle();
+      await saver.flush({ force: true });
+      if (saver.getRevision() === revision) {
+        throw new Error("The drawing couldn't be saved");
+      }
     }
     // Without a connection to it, sharing can still be turned off: nobody then
     // takes over what's changed there, and the saved drawing is closed.
-    await setLiveAccess(store.id, drawing.id, null).catch(console.error);
+    await setLiveAccess(store, drawing.id, null).catch(console.error);
     await store.setShare(drawing.id, null);
     isSharedRef.current = false;
   };
@@ -769,11 +792,11 @@ export const Editor = (props: EditorProps) => {
     [],
   );
 
-  const url = isOwner
-    ? getEditURL(drawing.id)
-    : getSharedURL(store.id, drawing.id);
+  const url = isMember
+    ? getEditURL(drawing.id, teamId)
+    : getSharedURL(store, drawing.id);
   const backup = isOwner && isLatest ? latest.backup : null;
-  const isTrashed = isOwner && isLatest && latest.trashedAt !== null;
+  const isTrashed = isMember && isLatest && latest.trashedAt !== null;
   const shownBackup = backup?.revision !== handledBackup ? backup : null;
 
   return (
@@ -791,7 +814,7 @@ export const Editor = (props: EditorProps) => {
             sessionRef.current?.setPointer(pointer, button);
           }
         }}
-        isCollaborating={share !== null}
+        isCollaborating={isShared}
         viewModeEnabled={!canEdit || isPresenting}
         name={drawing.name}
         // the default leaves out which file is open
@@ -814,7 +837,7 @@ export const Editor = (props: EditorProps) => {
           }
         }}
       >
-        {isOwner && (
+        {isMember && (
           <Region area="top-left">
             <Region.Item mobile="hide">
               <button
@@ -901,7 +924,7 @@ export const Editor = (props: EditorProps) => {
                 ? {
                     url: share
                       ? `${window.location.origin}${getPresentationURL(
-                          store.id,
+                          store,
                           drawing.id,
                         )}`
                       : null,
@@ -912,11 +935,13 @@ export const Editor = (props: EditorProps) => {
           />
         )}
         <MainMenu>
-          {isOwner ? (
+          {isMember && (
+            <MainMenu.Item icon={chevronLeftIcon} onSelect={goBack}>
+              Back to dashboard
+            </MainMenu.Item>
+          )}
+          {isOwner && (
             <>
-              <MainMenu.Item icon={chevronLeftIcon} onSelect={goBack}>
-                Back to dashboard
-              </MainMenu.Item>
               <MainMenu.Item
                 icon={pencilIcon}
                 onSelect={() => setDialog("rename")}
@@ -932,7 +957,8 @@ export const Editor = (props: EditorProps) => {
                 </MainMenu.Item>
               )}
             </>
-          ) : (
+          )}
+          {!isMember && (
             <MainMenu.Item
               icon={pencilIcon}
               onSelect={() => setDialog("memberName")}
@@ -1018,16 +1044,18 @@ export const Editor = (props: EditorProps) => {
                 This drawing was put in the trash, where it's deleted after{" "}
                 {TRASH_DAYS} days.
               </p>
-              <button
-                type="button"
-                className="accounts-button"
-                disabled={untrash.isBusy}
-                onClick={() =>
-                  untrash.run(() => store.restore("drawing", drawing.id))
-                }
-              >
-                Restore
-              </button>
+              {isOwner && (
+                <button
+                  type="button"
+                  className="accounts-button"
+                  disabled={untrash.isBusy}
+                  onClick={() =>
+                    untrash.run(() => store.restore("drawing", drawing.id))
+                  }
+                >
+                  Restore
+                </button>
+              )}
               <ErrorText>{untrash.error}</ErrorText>
             </div>
           )}
@@ -1133,10 +1161,8 @@ export const Editor = (props: EditorProps) => {
       {dialog === "share" && (
         <ShareModal
           share={share}
-          link={`${window.location.origin}${getSharedURL(
-            store.id,
-            drawing.id,
-          )}`}
+          isTeam={teamId !== null}
+          link={`${window.location.origin}${getSharedURL(store, drawing.id)}`}
           beforeSharing={isLatest ? latest.beforeSharing : null}
           callURL={callURL}
           onCallURLChange={(callURL) => store.setCallURL(drawing.id, callURL)}
@@ -1155,13 +1181,13 @@ export const Editor = (props: EditorProps) => {
           title="Leave with unsaved changes?"
           confirmLabel="Leave"
           onConfirm={async () =>
-            navigate(getDashboardURL(loaded.drawing.parentId))
+            navigate(getDashboardURL(loaded.drawing.parentId, teamId))
           }
           onClose={() => setDialog(null)}
         >
           <p>
-            Your latest changes couldn't be saved to your account. They're kept
-            in this browser, and saved when you open this file here again.
+            Your latest changes couldn't be saved. They're kept in this browser,
+            and saved when you open this file here again.
           </p>
         </Modal>
       )}

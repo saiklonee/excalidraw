@@ -30,12 +30,13 @@ class InTrashError extends Error {
 
 const loadDrawing = async (
   store: AccountStore,
-  drafts: Drafts,
+  /** `null` for those who can't change it */
+  drafts: Drafts | null,
   id: string,
 ): Promise<LoadedDrawing> => {
   // Changes that didn't make it into the account come first. Saving them sorts
   // out whether the drawing was changed elsewhere since.
-  const draft = await drafts.get(id).catch(() => undefined);
+  const draft = await drafts?.get(id).catch(() => undefined);
   if (draft) {
     const draftImageIds = new Set<string>(draft.images.map(({ id }) => id));
     const otherImageIds = draft.imageIds.filter(
@@ -91,33 +92,54 @@ const toLoadedDrawing = (drawing: Drawing, json: string): LoadedDrawing => {
   };
 };
 
-const InTrashPage = ({ onRestore }: { onRestore: () => Promise<unknown> }) => {
+const InTrashPage = ({
+  onRestore,
+  dashboardURL,
+}: {
+  /** for those who can */
+  onRestore: (() => Promise<unknown>) | null;
+  dashboardURL: string;
+}) => {
   const { isBusy, error, run } = useAction();
   return (
     <MessagePage title="This file is in the trash">
-      <p>Restore it to open it.</p>
-      <button
-        type="button"
-        className="accounts-button accounts-button--primary"
-        disabled={isBusy}
-        onClick={() => run(onRestore)}
-      >
-        Restore
-      </button>
+      {onRestore ? (
+        <>
+          <p>Restore it to open it.</p>
+          <button
+            type="button"
+            className="accounts-button accounts-button--primary"
+            disabled={isBusy}
+            onClick={() => run(onRestore)}
+          >
+            Restore
+          </button>
+        </>
+      ) : (
+        <p>The team's editors can restore it.</p>
+      )}
       <ErrorText>{error}</ErrorText>
-      <PageLink href={getDashboardURL()}>Go to your dashboard</PageLink>
+      <PageLink href={dashboardURL}>Go to your dashboard</PageLink>
     </MessagePage>
   );
 };
 
 export const EditorPage = ({
   store,
+  accountStore,
+  canWrite,
   drafts,
+  library,
+  isShareDialogOpen,
   initialDrawingId,
   onMoved,
   ...editorProps
 }: {
+  /** of the account or team that has the drawing */
   store: AccountStore;
+  accountStore: AccountStore;
+  /** always, but for a team's viewers */
+  canWrite: boolean;
   drafts: Drafts;
   library: AccountLibrary;
   initialDrawingId: string;
@@ -135,26 +157,35 @@ export const EditorPage = ({
   const [loaded, setLoaded] = useState<LoadedDrawing | null>(null);
   const [error, setError] = useState<any>(null);
   const [attempt, setAttempt] = useState(0);
+  const dashboardURL = getDashboardURL(
+    null,
+    store.space === "teams" ? store.id : null,
+  );
 
   useEffect(() => {
     let isCurrent = true;
     setError(null);
-    loadDrawing(store, drafts, drawingId).then(
+    loadDrawing(store, canWrite ? drafts : null, drawingId).then(
       (loaded) => isCurrent && setLoaded(loaded),
       (error) => isCurrent && setError(error),
     );
     return () => {
       isCurrent = false;
     };
-  }, [store, drafts, drawingId, attempt]);
+  }, [store, canWrite, drafts, drawingId, attempt]);
 
   if (error instanceof InTrashError) {
     return (
       <InTrashPage
-        onRestore={async () => {
-          await store.restore("drawing", drawingId);
-          setAttempt((attempt) => attempt + 1);
-        }}
+        dashboardURL={dashboardURL}
+        onRestore={
+          canWrite
+            ? async () => {
+                await store.restore("drawing", drawingId);
+                setAttempt((attempt) => attempt + 1);
+              }
+            : null
+        }
       />
     );
   }
@@ -166,7 +197,7 @@ export const EditorPage = ({
       >
         <p>
           {isMissing
-            ? "It was deleted, or it belongs to another account."
+            ? "It was deleted, was moved, or belongs to another account."
             : getActionErrorMessage(error)}
         </p>
         {!isMissing && (
@@ -178,7 +209,7 @@ export const EditorPage = ({
             Try again
           </button>
         )}
-        <PageLink href={getDashboardURL()}>Go to your dashboard</PageLink>
+        <PageLink href={dashboardURL}>Go to your dashboard</PageLink>
       </MessagePage>
     );
   }
@@ -189,11 +220,21 @@ export const EditorPage = ({
     <ExcalidrawAPIProvider>
       <Editor
         {...editorProps}
-        role="owner"
         loaded={loaded}
         store={store}
-        drafts={drafts}
-        onMoved={(id) => onMoved(drawingId, id)}
+        accountStore={accountStore}
+        library={library}
+        {...(canWrite
+          ? {
+              role: "owner",
+              drafts,
+              isShareDialogOpen,
+              onMoved: (id) => onMoved(drawingId, id),
+            }
+          : {
+              role: "viewer",
+              onClosed: () => setError(new DrawingMissingError()),
+            })}
       />
     </ExcalidrawAPIProvider>
   );

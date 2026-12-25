@@ -22,6 +22,16 @@ Needs the Realtime Database as well. Without it, sharing is off and the rest wor
 
 What a drawing looks like while people have it open is in `live/{owner}/{drawing}`: who's there, their pointers, and the elements that aren't in the saved drawing yet. One of those who have it open saves it to Firestore for all, and then removes those. Free of charge, 100 can be connected at once.
 
+### Comments
+
+Comments are in Firestore, in `comments` of each drawing. For people without an account to comment through a link that allows it, turn on **Authentication → Sign-in method → Anonymous**. Such an account can only write comments: the rules keep it out of everything else. Without it, those with a Google account can still comment.
+
+## Teams
+
+A team's drawings are in `teams/{team}` in Firestore, laid out as an account's are in `users/{account}`. Who's in it, as what, is in its `members`. The rules let people in with the code of an invite, which the team's owner can replace.
+
+The Realtime Database can't look that up in Firestore, so `teams/{team}` there has a copy of the members' roles and the invite. The owner's browser corrects it when they open the team.
+
 ## AI apps
 
 AI apps like Claude can use an account's drawings through [MCP](https://modelcontextprotocol.io), at `/mcp`. The server is in `excalidraw-app/mcp`; `pnpm build:mcp` bundles it, and `api/server.mjs` runs it on Vercel. It uses Firestore as the person who allowed the app, so the security rules apply to it as well.
@@ -36,4 +46,4 @@ With the [Firebase CLI](https://firebase.google.com/docs/cli) and Java installed
 firebase emulators:exec --config firebase-accounts/firebase.json --project demo-excalidraw "pnpm vitest run excalidraw-app/tests/accounts excalidraw-app/tests/mcp"
 ```
 
-`e2e.mjs` and `e2eSharing.mjs` test the pages in a browser, see the comment at the top of `e2e.mjs`.
+`e2e.mjs`, `e2eSharing.mjs`, `e2eSlides.mjs`, `e2eComments.mjs` and `e2eTeams.mjs` test the pages in a browser, see the comment at the top of `e2e.mjs`.

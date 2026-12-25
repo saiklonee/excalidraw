@@ -77,6 +77,7 @@ const getTimeLeft = (trashedAt: number) => {
 };
 
 export const Trash = ({
+  title,
   items,
   folders,
   drawings,
@@ -85,6 +86,7 @@ export const Trash = ({
   onRestore,
   onDelete,
 }: {
+  title: string;
   items: readonly Item[];
   folders: readonly Folder[];
   drawings: readonly Drawing[];
@@ -125,7 +127,7 @@ export const Trash = ({
   return (
     <>
       <div className="accounts-title">
-        <h1>Trash</h1>
+        <h1>{title}</h1>
         {items.length > 0 && (
           <button
             type="button"

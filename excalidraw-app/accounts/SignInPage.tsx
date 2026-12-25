@@ -30,24 +30,17 @@ const GoogleIcon = () => (
 );
 
 export const SignInPage = ({
-  isSharing,
+  title = "Sign in to keep your drawings",
+  description = "Your drawings are saved to your account, sorted into folders, and there on every device you use.",
 }: {
-  /** they want to share the drawing on the whiteboard */
-  isSharing: boolean;
+  title?: string;
+  description?: string;
 }) => {
   const { isBusy, error, run } = useAction();
   return (
     <main className="accounts-sign-in">
-      <h1>
-        {isSharing
-          ? "Sign in to share your drawing"
-          : "Sign in to keep your drawings"}
-      </h1>
-      <p>
-        {isSharing
-          ? "It's saved to your account first. Those you share it with don't need one."
-          : "Your drawings are saved to your account, sorted into folders, and there on every device you use."}
-      </p>
+      <h1>{title}</h1>
+      <p>{description}</p>
       <button
         type="button"
         className="accounts-button accounts-sign-in__google"

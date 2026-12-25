@@ -21,6 +21,8 @@ import { ErrorText, getActionErrorMessage, Modal, useAction } from "./ui";
 import type { Drafts } from "./drafts";
 import type { User } from "./firebaseAccounts";
 import type { AccountStore } from "./store";
+import type { Team } from "./teams/teamData";
+import type { TeamStore } from "./teams/teamStore";
 
 const THEMES: { value: Theme | "system"; label: string }[] = [
   { value: THEME.LIGHT, label: "Light" },
@@ -31,6 +33,8 @@ const THEMES: { value: Theme | "system"; label: string }[] = [
 export const Settings = ({
   user,
   store,
+  teams,
+  teamStore,
   drafts,
   displayName,
   onDisplayNameChange,
@@ -40,6 +44,8 @@ export const Settings = ({
 }: {
   user: User;
   store: AccountStore;
+  teams: readonly Team[];
+  teamStore: TeamStore;
   drafts: Drafts;
   displayName: string;
   onDisplayNameChange: (displayName: string) => Promise<void>;
@@ -49,6 +55,7 @@ export const Settings = ({
 }) => {
   const [name, setName] = useState(displayName);
   const [langCode, setLangCode] = useAppLangCode();
+  const ownTeams = teams.filter(({ role }) => role === "owner");
   const [isDeleting, setIsDeleting] = useState(false);
   const { isBusy, error, run } = useAction();
 
@@ -58,6 +65,7 @@ export const Settings = ({
     if (isSharingEnabled) {
       // no reason not to delete the rest
       await removeAllLive(user.uid).catch(console.error);
+      await teamStore.leaveAll();
     }
     await store.deleteEverything();
     await drafts.clear();
@@ -143,7 +151,7 @@ export const Settings = ({
         </select>
       </div>
 
-      <AppConnections store={store} />
+      <AppConnections store={store} teams={teams} />
 
       <div className="accounts-settings__section">
         <h2>Delete account</h2>
@@ -179,6 +187,15 @@ export const Settings = ({
             All your drawings, images and folders will be deleted for good.
             Google will ask you to confirm it's you.
           </p>
+          {ownTeams.length > 0 && (
+            <p>
+              <strong>
+                The teams you own are deleted as well, with all their drawings,
+                for everyone in them:
+              </strong>{" "}
+              {ownTeams.map(({ name }) => `“${name}”`).join(", ")}.
+            </p>
+          )}
         </Modal>
       )}
     </div>

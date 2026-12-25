@@ -106,6 +106,7 @@ const formatDate = (time: number) =>
   });
 
 export const ShareModal = ({
+  isTeam,
   share,
   link,
   beforeSharing,
@@ -115,6 +116,8 @@ export const ShareModal = ({
   onGoBack,
   onClose,
 }: {
+  /** its members can open it anyway */
+  isTeam: boolean;
   share: Share | null;
   link: string;
   /** from when others could last start to edit */
@@ -192,7 +195,7 @@ export const ShareModal = ({
               checked={(pending ?? { share }).share === choice.share}
               onChange={() => choose(choice.share)}
             />
-            {choice.label}
+            {!choice.share && isTeam ? "Only the team" : choice.label}
           </label>
         ))}
       </fieldset>
@@ -234,7 +237,7 @@ export const ShareModal = ({
           <p className="accounts-hint">{HINTS[share]}</p>
         </div>
       )}
-      {share && !pending && (
+      {(share || isTeam) && !pending && (
         <CallLink callURL={callURL} onChange={onCallURLChange} />
       )}
 

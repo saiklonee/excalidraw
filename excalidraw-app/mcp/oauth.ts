@@ -210,13 +210,21 @@ export const approveAuthorization = (site: Site, request: Request) =>
   handlePageRequest(
     site,
     request,
-    z.object({ query: z.string(), firebaseToken: z.string().max(5000) }),
-    async ({ query, firebaseToken }) => {
+    z.object({
+      query: z.string(),
+      firebaseToken: z.string().max(5000),
+      // someone who isn't in a team gets nowhere with its id
+      teamIds: z
+        .array(z.string().regex(/^[A-Za-z0-9]{20}$/))
+        .max(50)
+        .default([]),
+    }),
+    async ({ query, firebaseToken, teamIds }) => {
       const { client, clientId, redirectUri, host, challenge, getRedirect } =
         await checkAuthorization(site, query);
       const signIn = await refreshSignIn(site.firebase, firebaseToken);
       const connectionId = await withStore(site.firebase, signIn, (store) =>
-        store.createConnection(client.name, host),
+        store.createConnection(client.name, host, teamIds),
       );
       const code = await site.sealer.seal(
         "code",

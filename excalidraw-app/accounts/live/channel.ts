@@ -1,7 +1,7 @@
 /**
  * The live part of a shared drawing, in the Realtime Database. What's below
- * `live/{uid}/{drawingId}` and who can do what with it is in
- * firebase-accounts/database.rules.json.
+ * `live/{uid}/{drawingId}`, or `teams/{teamId}/live/{drawingId}`, and who can
+ * do what with it is in firebase-accounts/database.rules.json.
  *
  * Loaded only when a shared drawing is open.
  */
@@ -26,7 +26,7 @@ import {
 import type { FirebaseApp } from "firebase/app";
 import type { Database, DataSnapshot } from "firebase/database";
 
-import type { Share } from "../types";
+import type { Share, SpaceType } from "../types";
 
 /** what database.rules.json knows */
 export type LiveAccess = "view" | "edit";
@@ -103,7 +103,7 @@ export const openDatabase = (app: FirebaseApp): Database => {
 let users = 0;
 
 /** The free plan has a limited number of connections. */
-const connect = (database: Database) => {
+export const connect = (database: Database) => {
   users++;
   goOnline(database);
   return () => {
@@ -116,10 +116,15 @@ const connect = (database: Database) => {
   };
 };
 
-const getPath = (uid: string, drawingId?: string) =>
-  drawingId ? `live/${uid}/${drawingId}` : `live/${uid}`;
+/** Whose drawings they are: an account's or a team's. */
+export type LivePlace = { space: SpaceType; id: string };
 
-const withTimeout = <T>(write: Promise<T>): Promise<T> =>
+const getPath = ({ space, id }: LivePlace, drawingId: string) =>
+  space === "teams"
+    ? `teams/${id}/live/${drawingId}`
+    : `live/${id}/${drawingId}`;
+
+export const withTimeout = <T>(write: Promise<T>): Promise<T> =>
   Promise.race([
     write,
     new Promise<never>((_, reject) =>
@@ -130,49 +135,68 @@ const withTimeout = <T>(write: Promise<T>): Promise<T> =>
     ),
   ]);
 
-/** For the owner. `null` shuts others out, and removes what's there. */
+/**
+ * For those who can share the drawing. `null` shuts others out. What's there
+ * goes as well, unless a team still uses it.
+ */
 export const setLiveAccess = (
   database: Database,
-  uid: string,
+  place: LivePlace,
   drawingId: string,
   access: LiveAccess | null,
 ): Promise<void> => {
   const disconnect = connect(database);
-  const path = getPath(uid, drawingId);
+  const path = getPath(place, drawingId);
   return withTimeout(
-    access
+    access || place.space === "teams"
       ? set(ref(database, `${path}/access`), access)
       : remove(ref(database, path)),
   ).finally(disconnect);
 };
 
+/** For a drawing that's being deleted. */
+export const removeLive = (
+  database: Database,
+  place: LivePlace,
+  drawingId: string,
+): Promise<void> => {
+  const disconnect = connect(database);
+  return withTimeout(remove(ref(database, getPath(place, drawingId)))).finally(
+    disconnect,
+  );
+};
+
 /** For the owner, when deleting the account. */
 export const removeAllLive = (database: Database, uid: string) => {
   const disconnect = connect(database);
-  return withTimeout(remove(ref(database, getPath(uid)))).finally(disconnect);
+  return withTimeout(remove(ref(database, `live/${uid}`))).finally(disconnect);
 };
 
 export const openChannel = (
   database: Database,
   {
-    uid,
+    place,
     drawingId,
-    isOwner,
+    canShare,
     access: ownAccess,
     memberId,
     member: initialMember,
   }: {
-    uid: string;
+    place: LivePlace;
     drawingId: string;
     memberId: string;
-    isOwner: boolean;
-    access: LiveAccess;
+    /** the owner, or those of a team who can change its drawings */
+    canShare: boolean;
+    /** `null` if it's only for the team */
+    access: LiveAccess | null;
     member: { name: string; canEdit: boolean };
   },
   handlers: LiveHandlers,
 ): LiveChannel => {
-  const path = getPath(uid, drawingId);
-  const at = (place: string) => ref(database, `${path}/${place}`);
+  const path = getPath(place, drawingId);
+  // in a team, nobody's changes come first
+  const isOwner = canShare && place.space === "users";
+  const at = (part: string) => ref(database, `${path}/${part}`);
   const memberRef = at(`members/${memberId}`);
   const pointerRef = at(`pointers/${memberId}`);
 
@@ -227,18 +251,14 @@ export const openChannel = (
   };
 
   const listen = (
-    place: string,
+    part: string,
     onItem: (key: string, value: any) => void,
     onItemRemoved: (key: string, value: any) => void,
   ) => [
-    onChildAdded(at(place), (item) => onItem(item.key!, item.val()), onCancel),
-    onChildChanged(
-      at(place),
-      (item) => onItem(item.key!, item.val()),
-      onCancel,
-    ),
+    onChildAdded(at(part), (item) => onItem(item.key!, item.val()), onCancel),
+    onChildChanged(at(part), (item) => onItem(item.key!, item.val()), onCancel),
     onChildRemoved(
-      at(place),
+      at(part),
       (item) => onItemRemoved(item.key!, item.val()),
       onCancel,
     ),
@@ -270,7 +290,7 @@ export const openChannel = (
     try {
       // answered after what's listened to has arrived
       const access = await get(at("access"));
-      if (isOwner && access.val() !== ownAccess) {
+      if (canShare && access.val() !== ownAccess) {
         await set(at("access"), ownAccess);
       }
     } catch {

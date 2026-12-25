@@ -7,13 +7,18 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 
+import { createStore } from "../accounts/store";
+import { createTeamStore } from "../accounts/teams/teamStore";
 import { withStore } from "../mcp/firebaseUser";
 import { handleRequest } from "../mcp/handler";
 import { createSealer } from "../mcp/seal";
 
 import { iconLibrary } from "./iconFixtures";
 
+import type { Firestore } from "firebase/firestore";
+
 import type { AccountStore } from "../accounts/store";
+import type { InvitedRole, TeamAccess } from "../accounts/teams/teamStore";
 
 import type { OAuthClientProvider } from "@modelcontextprotocol/client";
 
@@ -46,20 +51,32 @@ const fetchSite = async (url: string | URL, init?: RequestInit) =>
     env,
   );
 
+/** As with Google. */
 const signUp = async () => {
+  const sub = Math.random().toString(36).slice(2);
+  const email = `${sub}@example.com`;
   const response = await fetch(
-    "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo",
+    "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=demo",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ returnSecureToken: true }),
+      body: JSON.stringify({
+        returnSecureToken: true,
+        requestUri: "http://localhost",
+        postBody: new URLSearchParams({
+          providerId: "google.com",
+          id_token: JSON.stringify({ sub, email, email_verified: true }),
+        }).toString(),
+      }),
     },
   );
   const { localId, idToken, refreshToken } = await response.json();
   return {
+    user: { id: localId as string, name: "Ann", email },
     refreshToken: refreshToken as string,
-    inStore: <T>(callback: (store: AccountStore) => Promise<T>) =>
-      withStore(firebase, { uid: localId, idToken }, callback),
+    inStore: <T>(
+      callback: (store: AccountStore, db: Firestore) => Promise<T>,
+    ) => withStore(firebase, { uid: localId, idToken }, callback),
   };
 };
 type Account = Awaited<ReturnType<typeof signUp>>;
@@ -71,10 +88,15 @@ const askPage = (path: string, body: unknown, origin = ORIGIN) =>
     body: JSON.stringify(body),
   });
 
-const approve = async (account: Account, query: string) => {
+const approve = async (
+  account: Account,
+  query: string,
+  teamIds?: readonly string[],
+) => {
   const response = await askPage("/oauth/approve", {
     query,
     firebaseToken: account.refreshToken,
+    teamIds,
   });
   const answer = await response.json();
   expect(answer).toEqual({ redirectUrl: expect.any(String) });
@@ -132,10 +154,46 @@ const createApp = () => {
   };
 };
 
-const connectApp = async (account: Account) => {
+/** The live part isn't what's tested here. */
+const noAccess: TeamAccess = {
+  claim: async () => {},
+  sync: async () => {},
+  update: async () => {},
+  join: async () => {},
+  leave: async () => {},
+  remove: async () => {},
+};
+
+const createTeam = ({ inStore, user }: Account, name: string) =>
+  inStore((_, db) => createTeamStore(db, user.id, noAccess).create(name, user));
+
+const joinTeam = async (
+  owner: Account,
+  id: string,
+  role: InvitedRole,
+  { inStore, user }: Account,
+) => {
+  let code = "";
+  await owner.inStore((_, db) =>
+    createTeamStore(db, owner.user.id, {
+      ...noAccess,
+      update: async (_, { invite }) => {
+        code = invite!.code;
+      },
+    }).replaceInvite(
+      { id, name: "Team", ownerId: owner.user.id, role: "owner" },
+      role,
+    ),
+  );
+  await inStore((_, db) =>
+    createTeamStore(db, user.id, noAccess).join(id, { code, role }, user),
+  );
+};
+
+const connectApp = async (account: Account, teamIds?: readonly string[]) => {
   const app = createApp();
   await app.start();
-  await app.finish(await approve(account, app.getQuery()));
+  await app.finish(await approve(account, app.getQuery(), teamIds));
   return { app, client: await app.connect() };
 };
 
@@ -288,6 +346,106 @@ const postToken = (params: Record<string, string>) =>
           })
         ).error,
       ).toContain("no folder");
+    });
+
+    it("uses the teams it's allowed to, as the person can", async () => {
+      const account = await signUp();
+      const other = await signUp();
+      const own = await createTeam(account, "Own");
+      const secret = await createTeam(account, "Secret");
+      const viewed = await createTeam(other, "Viewed");
+      await joinTeam(other, viewed, "viewer", account);
+      const [secretDrawing, viewedDrawing] = await Promise.all(
+        (
+          [
+            [account, secret],
+            [other, viewed],
+          ] as const
+        ).map(([{ inStore }, id]) =>
+          inStore((_, db) =>
+            createStore(db, id, "teams").createDrawing("Theirs", null, {
+              json: '{"elements":[]}',
+              imageIds: [],
+            }),
+          ),
+        ),
+      );
+      const { client } = await connectApp(account, [own, viewed]);
+      const shapes = [{ type: "text", x: 0, y: 0, text: "Hi" }];
+
+      const folder = await call(client, "create_folder", {
+        name: "Plans",
+        inFolder: own,
+      });
+      expect(folder.id.startsWith(`${own}:`)).toBe(true);
+      const top = await call(client, "create_drawing", {
+        name: "Top",
+        inFolder: own,
+        shapes: [],
+      });
+      const inside = await call(client, "create_drawing", {
+        name: "Inside",
+        inFolder: folder.id,
+        shapes,
+      });
+      const idInTeam = inside.id.slice(own.length + 1);
+      expect(inside.link).toBe(`${ORIGIN}/edit?team=${own}&file=${idInTeam}`);
+      await call(client, "edit_drawing", { id: inside.id, add: shapes });
+      const read = await call(client, "read_drawing", { id: inside.id });
+      expect(read).toMatchObject({ link: inside.link, shapeCount: 2 });
+
+      const list = await call(client, "list_drawings");
+      expect(list.teams).toEqual([
+        { id: own, name: "Own", canChange: true },
+        { id: viewed, name: "Viewed", canChange: false },
+      ]);
+      expect(list.folders).toEqual([
+        { id: folder.id, name: "Plans", inFolder: own },
+      ]);
+      expect(
+        list.drawings.map(({ id, inFolder }: any) => [id, inFolder]).sort(),
+      ).toEqual(
+        [
+          [top.id, own],
+          [inside.id, folder.id],
+          [`${viewed}:${viewedDrawing}`, viewed],
+        ].sort(),
+      );
+      // not in the account
+      await account.inStore(async (store) => {
+        expect(await store.listDrawings()).toEqual([]);
+      });
+
+      await call(client, "read_drawing", { id: `${viewed}:${viewedDrawing}` });
+      for (const [tool, args] of [
+        ["edit_drawing", { id: `${viewed}:${viewedDrawing}`, add: shapes }],
+        ["create_drawing", { name: "No", inFolder: viewed, shapes }],
+      ] as const) {
+        expect((await call(client, tool, args)).error).toContain("only view");
+      }
+      expect(
+        (
+          await call(client, "read_drawing", {
+            id: `${secret}:${secretDrawing}`,
+          })
+        ).error,
+      ).toContain("hasn't allowed");
+      expect(
+        (
+          await call(client, "create_drawing", {
+            name: "No",
+            inFolder: secret,
+            shapes,
+          })
+        ).error,
+      ).toContain("no folder");
+
+      // once they've left, that's it for the app as well
+      await account.inStore((_, db) =>
+        createTeamStore(db, account.user.id, noAccess).leave(viewed),
+      );
+      const { teams } = await call(client, "list_drawings");
+      expect(teams).toHaveLength(1);
     });
 
     it("keeps to what isn't in the trash", async () => {

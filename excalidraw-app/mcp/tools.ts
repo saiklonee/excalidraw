@@ -7,6 +7,7 @@ import { SceneTooLargeError } from "../accounts/chunks";
 import { getEditURL } from "../accounts/router";
 import { DrawingMissingError, RevisionConflictError } from "../accounts/store";
 import { matchesSearch } from "../accounts/search";
+import { canWriteIn } from "../accounts/teams/teamData";
 import {
   getDepth,
   isInTrash,
@@ -28,6 +29,7 @@ import {
 } from "./shapes";
 
 import type { AccountStore } from "../accounts/store";
+import type { Team } from "../accounts/teams/teamData";
 import type { Drawing, Folder, ParentId } from "../accounts/types";
 import type { IconLibrary } from "./iconLibrary";
 import type { IconImages, NewShape } from "./shapes";
@@ -46,13 +48,26 @@ Laying out a drawing:
 - Later shapes cover earlier ones, so add backgrounds first.
 - Text in several languages works. Emoji do too, sparingly.
 
+Teams the person is in may be listed as well. Their drawings are seen by everyone in the team, so put new ones there only if asked to.
+
 Read a drawing before editing it. Give people the link you get back, so they can open the drawing. Nothing here deletes drawings or folders: people do that themselves.`;
 
 /** Something to tell the app. Other errors are ours. */
 class ToolError extends Error {}
 
 const name = z.string().trim().min(1).max(200);
-const itemId = z.string().regex(/^[\w-]{1,128}$/);
+const itemId = z.string().regex(/^[\w:-]{1,128}$/);
+const inFolder = itemId
+  .optional()
+  .describe(
+    "Id of the folder or team to put it in. Top level of the person's own if left out",
+  );
+
+/** The account, for which `team` is `null`, or a team. */
+type Place = { team: Team | null; store: AccountStore };
+
+/** Items of a team have its id in theirs, as that's where to look. */
+const TEAM_ITEM_ID = /^([^:]+):([^:]+)$/;
 
 const getErrorMessage = (error: any) => {
   if (error instanceof ToolError || error instanceof ShapeError) {
@@ -136,11 +151,14 @@ const getImageIds = (elements: readonly ExcalidrawElement[]) => [
 
 export const createServer = ({
   store,
+  loadTeams,
   icons,
   origin,
   appName,
 }: {
   store: AccountStore;
+  /** those that the app may use */
+  loadTeams: () => Promise<{ team: Team; store: AccountStore }[]>;
   icons: IconLibrary;
   origin: string;
   /** who's asking, as the person knows it */
@@ -150,21 +168,70 @@ export const createServer = ({
     { name: "excalidraw", title: "Excalidraw", version: "1.0.0" },
     { instructions: INSTRUCTIONS },
   );
-  const getLink = (id: string) => `${origin}${getEditURL(id)}`;
+  const account: Place = { team: null, store };
+  let teamPlaces: ReturnType<typeof loadTeams> | null = null;
+  const getTeamPlaces = () => (teamPlaces ??= loadTeams());
 
-  const checkFolder = async (id: ParentId) => {
-    const folders = await store.listFolders();
-    const folder = folders.find((folder) => folder.id === id);
-    if (id !== null && !folder) {
-      throw new ToolError(`There's no folder with the id "${id}".`);
+  const toId = ({ team }: Place, id: string) =>
+    team ? `${team.id}:${id}` : id;
+  const getLink = ({ team }: Place, id: string) =>
+    `${origin}${getEditURL(id, team?.id)}`;
+
+  /** Finds out where the folder or drawing is. */
+  const locate = async (id: string): Promise<{ place: Place; id: string }> => {
+    const [, teamId, idInTeam] = TEAM_ITEM_ID.exec(id) ?? [];
+    if (!teamId) {
+      return { place: account, id };
+    }
+    const place = (await getTeamPlaces()).find(
+      ({ team }) => team.id === teamId,
+    );
+    if (!place) {
+      throw new ToolError(
+        "The person isn't in that team, or hasn't allowed access to it. They can disconnect and connect again to allow it.",
+      );
+    }
+    return { place, id: idInTeam };
+  };
+
+  const checkCanWrite = ({ team }: Place) => {
+    if (team && !canWriteIn(team)) {
+      throw new ToolError(
+        `The person can only view the drawings of the team "${team.name}".`,
+      );
+    }
+  };
+
+  /** Where something new goes. */
+  const openFolder = async (inFolder: string | undefined) => {
+    let place = account;
+    let folderId: ParentId = null;
+    if (inFolder !== undefined) {
+      const located = await locate(inFolder);
+      ({ place, id: folderId } = located);
+      if (!place.team) {
+        const team = (await getTeamPlaces()).find(
+          ({ team }) => team.id === inFolder,
+        );
+        if (team) {
+          place = team;
+          folderId = null;
+        }
+      }
+    }
+    checkCanWrite(place);
+    const folders = await place.store.listFolders();
+    const folder = folders.find((folder) => folder.id === folderId);
+    if (folderId !== null && !folder) {
+      throw new ToolError(`There's no folder with the id "${inFolder}".`);
     }
     if (folder && isInTrash(folders, folder)) {
       throw new ToolError("That folder is in the trash. Use another one.");
     }
-    return folders;
+    return { place, folderId, folders };
   };
 
-  const checkNotInTrash = async (drawing: Drawing) => {
+  const checkNotInTrash = async ({ store }: Place, drawing: Drawing) => {
     if (await store.isInTrash(drawing)) {
       throw new ToolError(
         "That drawing is in the trash. The person can restore it from there.",
@@ -177,7 +244,7 @@ export const createServer = ({
     {
       title: "List drawings and folders",
       description:
-        "Lists the folders and drawings in the account, with their ids. The latest changed come first.",
+        "Lists the folders and drawings in the account, and of the teams the app may use, with their ids. The latest changed come first.",
       inputSchema: z.object({
         search: z.string().max(200).optional().describe("Part of a name"),
       }),
@@ -185,28 +252,53 @@ export const createServer = ({
     },
     ({ search }) =>
       run(async () => {
-        const [folders, drawings] = await Promise.all([
-          store.listFolders(),
-          store.listDrawings(),
-        ]);
-        const matches = (item: Folder | Drawing) =>
-          !isInTrash(folders, item) && matchesSearch(item.name, search ?? "");
+        const teamPlaces = await getTeamPlaces();
+        const lists = await Promise.all(
+          [account, ...teamPlaces].map(async (place) => {
+            const [folders, drawings] = await Promise.all([
+              place.store.listFolders(),
+              place.store.listDrawings(),
+            ]);
+            const matches = (item: Folder | Drawing) =>
+              !isInTrash(folders, item) &&
+              matchesSearch(item.name, search ?? "");
+            // the top level of a team goes by the team's id
+            const getParent = ({ parentId }: Folder | Drawing) =>
+              parentId === null
+                ? place.team?.id ?? null
+                : toId(place, parentId);
+            return {
+              folders: folders.filter(matches).map((folder) => ({
+                id: toId(place, folder.id),
+                name: folder.name,
+                inFolder: getParent(folder),
+              })),
+              drawings: drawings.filter(matches).map((drawing) => ({
+                updatedAt: drawing.updatedAt,
+                item: {
+                  id: toId(place, drawing.id),
+                  name: drawing.name,
+                  inFolder: getParent(drawing),
+                  changed: new Date(drawing.updatedAt).toISOString(),
+                  link: getLink(place, drawing.id),
+                },
+              })),
+            };
+          }),
+        );
         return {
-          folders: folders.filter(matches).map(({ id, name, parentId }) => ({
-            id,
-            name,
-            inFolder: parentId,
-          })),
-          drawings: drawings
-            .filter(matches)
-            .sort((a, b) => b.updatedAt - a.updatedAt)
-            .map(({ id, name, parentId, updatedAt }) => ({
-              id,
-              name,
-              inFolder: parentId,
-              changed: new Date(updatedAt).toISOString(),
-              link: getLink(id),
+          ...(teamPlaces.length > 0 && {
+            teams: teamPlaces.map(({ team }) => ({
+              id: team.id,
+              name: team.name,
+              canChange: canWriteIn(team),
             })),
+          }),
+          folders: lists.flatMap(({ folders }) => folders),
+          drawings: lists
+            .flatMap(({ drawings }) => drawings)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map(({ item }) => item),
         };
       }),
   );
@@ -227,15 +319,16 @@ export const createServer = ({
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ id, start = 0 }) =>
+    ({ id: itemId, start = 0 }) =>
       run(async () => {
-        const { drawing, json } = await store.loadScene(id);
-        await checkNotInTrash(drawing);
+        const { place, id } = await locate(itemId);
+        const { drawing, json } = await place.store.loadScene(id);
+        await checkNotInTrash(place, drawing);
         const shapes = describeElements(JSON.parse(json).elements);
         const end = start + MAX_SHAPES_PER_CALL;
         return {
           name: drawing.name,
-          link: getLink(id),
+          link: getLink(place, id),
           shapeCount: shapes.length,
           shapes: shapes.slice(start, end),
           ...(end < shapes.length && { next: end }),
@@ -250,21 +343,21 @@ export const createServer = ({
       description: "Creates a folder for drawings.",
       inputSchema: z.object({
         name,
-        inFolder: itemId
-          .optional()
-          .describe("Id of the folder to put it in. Top level if left out"),
+        inFolder,
       }),
       annotations: { destructiveHint: false, openWorldHint: false },
     },
-    ({ name, inFolder = null }) =>
+    ({ name, inFolder }) =>
       run(async () => {
-        const folders = await checkFolder(inFolder);
-        if (getDepth(folders, inFolder) >= MAX_FOLDER_DEPTH) {
+        const { place, folderId, folders } = await openFolder(inFolder);
+        if (getDepth(folders, folderId) >= MAX_FOLDER_DEPTH) {
           throw new ToolError(
             `Folders can be ${MAX_FOLDER_DEPTH} deep, so this one can't have more in it.`,
           );
         }
-        return { id: await store.createFolder(name, inFolder) };
+        return {
+          id: toId(place, await place.store.createFolder(name, folderId)),
+        };
       }),
   );
 
@@ -303,6 +396,7 @@ export const createServer = ({
 
   /** Uploads icons that a drawing doesn't have yet. */
   const saveIcons = (
+    { store }: Place,
     images: IconImages,
     savedIds: readonly string[] = [],
     sharedDrawingId?: string,
@@ -323,31 +417,29 @@ export const createServer = ({
         "Creates a drawing from shapes, icons, arrows and text. Returns its id and link.",
       inputSchema: z.object({
         name,
-        inFolder: itemId
-          .optional()
-          .describe("Id of the folder to put it in. Top level if left out"),
+        inFolder,
         shapes: z.array(newShapeSchema).max(MAX_SHAPES_PER_CALL),
       }),
       annotations: { destructiveHint: false, openWorldHint: false },
     },
-    ({ name, inFolder = null, shapes }) =>
+    ({ name, inFolder, shapes }) =>
       run(async () => {
         const images = await loadIconImages(icons, shapes);
         const { elements, addedIds } = createElements(shapes, images);
-        const [folders, drawings] = await Promise.all([
-          checkFolder(inFolder),
-          store.listDrawings(),
-        ]);
+        const { place, folderId, folders } = await openFolder(inFolder);
+        const drawings = await place.store.listDrawings();
         if (
           drawings.filter((drawing) => !isInTrash(folders, drawing)).length >=
           MAX_DRAWINGS
         ) {
           throw new ToolError(
-            `The account has ${MAX_DRAWINGS} drawings, which is the most it can have. The person has to delete one first.`,
+            `The ${
+              place.team ? "team" : "account"
+            } has ${MAX_DRAWINGS} drawings, which is the most it can have. The person has to delete one first.`,
           );
         }
-        await saveIcons(images);
-        const id = await store.createDrawing(name, inFolder, {
+        await saveIcons(place, images);
+        const id = await place.store.createDrawing(name, folderId, {
           json: JSON.stringify({
             type: "excalidraw",
             version: 2,
@@ -357,7 +449,11 @@ export const createServer = ({
           }),
           imageIds: getImageIds(elements),
         });
-        return { id, link: getLink(id), shapeIds: addedIds };
+        return {
+          id: toId(place, id),
+          link: getLink(place, id),
+          shapeIds: addedIds,
+        };
       }),
   );
 
@@ -383,15 +479,17 @@ export const createServer = ({
       }),
       annotations: { destructiveHint: true, openWorldHint: false },
     },
-    ({ id, add, update, remove }) =>
+    ({ id: itemId, add, update, remove }) =>
       run(async () => {
         if (!add?.length && !update?.length && !remove?.length) {
           throw new ToolError('Give something to "add", "update" or "remove".');
         }
+        const { place, id } = await locate(itemId);
+        checkCanWrite(place);
         const images = await loadIconImages(icons, add);
         for (let tries = 1; ; tries++) {
-          const { drawing, json } = await store.loadScene(id);
-          await checkNotInTrash(drawing);
+          const { drawing, json } = await place.store.loadScene(id);
+          await checkNotInTrash(place, drawing);
           const scene = JSON.parse(json);
           const { elements, addedIds } = editElements(
             scene.elements,
@@ -399,18 +497,19 @@ export const createServer = ({
             images,
           );
           await saveIcons(
+            place,
             images,
             getImageIds(scene.elements),
             drawing.share ? id : undefined,
           );
           try {
-            await store.saveSceneAsApp(id, {
+            await place.store.saveSceneAsApp(id, {
               json: JSON.stringify({ ...scene, elements }),
               imageIds: getImageIds(elements),
               baseRevision: drawing.revision,
               appName,
             });
-            return { link: getLink(id), addedIds };
+            return { link: getLink(place, id), addedIds };
           } catch (error) {
             // saved by the person meanwhile: again, on top of that
             if (

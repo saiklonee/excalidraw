@@ -10,6 +10,8 @@ import {
   useAction,
 } from "./ui";
 
+import { useTeams } from "./teams/useTeams";
+
 import type { User } from "./firebaseAccounts";
 
 class ServerError extends Error {}
@@ -48,6 +50,8 @@ export const ConnectPage = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isDone, setIsDone] = useState(false);
   const { isBusy, error, run } = useAction();
+  const { teams, error: teamsError } = useTeams(user.uid);
+  const [teamIds, setTeamIds] = useState<readonly string[]>([]);
   // another site could show it in a frame, disguised, to get a click on Allow
   const isFramed = window.top !== window.self;
 
@@ -67,7 +71,8 @@ export const ConnectPage = ({
       </MessagePage>
     );
   }
-  if (!app) {
+  // all at once, so that nothing moves away from under the pointer
+  if (!app || (!teams && !teamsError)) {
     return <LoadingPage />;
   }
   if (isDone) {
@@ -103,6 +108,29 @@ export const ConnectPage = ({
         <li>Create drawings and folders</li>
         <li>Change your drawings</li>
       </ul>
+      {!!teams?.length && (
+        <fieldset className="accounts-settings__themes">
+          <legend className="accounts-label">
+            Which teams may it use as well?
+          </legend>
+          {teams.map(({ id, name, role }) => (
+            <label key={id}>
+              <input
+                type="checkbox"
+                checked={teamIds.includes(id)}
+                onChange={(event) =>
+                  setTeamIds(
+                    event.target.checked
+                      ? [...teamIds, id]
+                      : teamIds.filter((teamId) => teamId !== id),
+                  )
+                }
+              />
+              {role === "viewer" ? `${name} (view only)` : name}
+            </label>
+          ))}
+        </fieldset>
+      )}
       <p>
         It can't delete drawings or folders. When it changes a drawing, you can
         go back to how it was before. You can disconnect it in the settings at
@@ -133,6 +161,7 @@ export const ConnectPage = ({
               const { redirectUrl } = await ask("/oauth/approve", {
                 query,
                 firebaseToken: user.refreshToken,
+                teamIds,
               });
               leave(redirectUrl);
             }, getErrorMessage)

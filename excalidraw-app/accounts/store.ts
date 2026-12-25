@@ -162,6 +162,7 @@ const toConnection = (snapshot: DocumentSnapshot): Connection => {
     host: data.host,
     createdAt: toMillis(data.createdAt),
     lastUsedAt: toMillis(data.lastUsedAt),
+    teamIds: data.teamIds ?? [],
   };
 };
 
@@ -457,6 +458,26 @@ export const createStore = (
     await Promise.all(
       Array.from({ length: MAX_IMAGE_COPIES_AT_ONCE }, copyNext),
     );
+  };
+
+  /** All drawings, images and folders. */
+  const deleteContents = async () => {
+    const [drawings, images, folders] = await Promise.all([
+      getDocsFromServer(drawingsRef),
+      getDocsFromServer(imagesRef),
+      getDocsFromServer(foldersRef),
+    ]);
+    await deleteRefs([
+      ...(
+        await Promise.all(
+          drawings.docs.map((item) => getDrawingRefs(toDrawing(item))),
+        )
+      ).flat(),
+      ...images.docs.flatMap((item) =>
+        getImageRefs(item.ref, item.data().chunkCount),
+      ),
+      ...folders.docs.map((item) => item.ref),
+    ]);
   };
 
   return {
@@ -931,7 +952,12 @@ export const createStore = (
         }
       }),
 
-    async createConnection(name: string, host: string) {
+    async createConnection(
+      name: string,
+      host: string,
+      /** those it may use as well */
+      teamIds: readonly string[] = [],
+    ) {
       const ref = doc(connectionsRef);
       await write((transaction) => {
         transaction.set(ref, {
@@ -940,24 +966,25 @@ export const createStore = (
           generation: 0,
           createdAt: serverTimestamp(),
           lastUsedAt: serverTimestamp(),
+          ...(teamIds.length > 0 && { teamIds: [...teamIds] }),
         });
       });
       return ref.id;
     },
 
-    /** Whether the app still has access. */
-    async useConnection(id: string): Promise<boolean> {
+    /** `null` if the app doesn't have access anymore. */
+    async useConnection(id: string): Promise<{ teamIds: string[] } | null> {
       const ref = doc(connectionsRef, id);
       const data = (await getDocFromServer(ref)).data();
       if (!data) {
-        return false;
+        return null;
       }
       if (Date.now() - toMillis(data.lastUsedAt) > LAST_USED_PRECISION_MS) {
         await write((transaction) => {
           transaction.update(ref, { lastUsedAt: serverTimestamp() });
         });
       }
-      return true;
+      return { teamIds: data.teamIds ?? [] };
     },
 
     /**
@@ -1016,27 +1043,18 @@ export const createStore = (
     loadSharedImage: (id: FileId, drawingId: string) =>
       loadImageFrom(imageRef(id, drawingId), id),
 
+    deleteContents,
+
+    /** Of an account. A team is deleted by its owner, see teams/teamStore.ts. */
     async deleteEverything() {
-      const [drawings, images, folders, connections, seenComments] =
-        await Promise.all([
-          getDocsFromServer(drawingsRef),
-          getDocsFromServer(imagesRef),
-          getDocsFromServer(foldersRef),
-          getDocsFromServer(connectionsRef),
-          getDocsFromServer(seenCommentsRef),
-        ]);
+      const [connections, seenComments] = await Promise.all([
+        getDocsFromServer(connectionsRef),
+        getDocsFromServer(seenCommentsRef),
+      ]);
+      // first, so that no app adds anything meanwhile
+      await deleteRefs(connections.docs.map((item) => item.ref));
+      await deleteContents();
       await deleteRefs([
-        // first, so that no app adds anything meanwhile
-        ...connections.docs.map((item) => item.ref),
-        ...(
-          await Promise.all(
-            drawings.docs.map((item) => getDrawingRefs(toDrawing(item))),
-          )
-        ).flat(),
-        ...images.docs.flatMap((item) =>
-          getImageRefs(item.ref, item.data().chunkCount),
-        ),
-        ...folders.docs.map((item) => item.ref),
         ...seenComments.docs.map((item) => item.ref),
         ...Array.from({ length: MAX_SCENE_CHUNKS }, (_, index) =>
           chunkRef(libraryRef, index),

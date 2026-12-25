@@ -13,4 +13,5 @@ export const APP_ROUTES = {
   privacy: "/privacy",
   connect: "/connect",
   shared: "/shared",
+  join: "/join",
 } as const;

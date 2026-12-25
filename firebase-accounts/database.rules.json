@@ -104,7 +104,9 @@
             },
             "members": {
               "$memberId": {
-                ".write": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').exists())) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').exists()",
+                // whoever lost access has to be able to go: only those who
+                // know the id can, and whoever is still there comes back
+                ".write": "!newData.exists() || (auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').exists())) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').exists()",
                 ".validate": "$memberId.length <= 40 && newData.hasChildren(['name', 'canEdit', 'joinedAt'])",
                 "name": {
                   ".validate": "newData.isString() && newData.val().length <= 50"
@@ -120,7 +122,7 @@
             },
             "pointers": {
               "$memberId": {
-                ".write": "(auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').val() === 'editor')) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').val() === 'edit'",
+                ".write": "!newData.exists() || (auth != null && (root.child('teams/' + $teamId + '/ownerId').val() === auth.uid || root.child('teams/' + $teamId + '/members/' + auth.uid + '/role').val() === 'editor')) || root.child('teams/' + $teamId + '/live/' + $drawingId + '/access').val() === 'edit'",
                 ".validate": "$memberId.length <= 40 && newData.isString() && newData.val().length <= 5000"
               }
             },

@@ -7,15 +7,16 @@ import type { Theme } from "@excalidraw/element/types";
 import { isSharingEnabled, WHITEBOARD_URL } from "./config";
 import { createCommentStore } from "./comments/commentStore";
 import { db, signOutUser } from "./firebaseAccounts";
-import { setLiveAccess } from "./live/connect";
+import { removeLive, setLiveAccess } from "./live/connect";
 import { DrawingIcon, FolderIcon, formatTime, pluralize } from "./items";
 import { LibraryOffer, useLibraryOffer } from "./LibraryOffer";
+import { MoveModal } from "./MoveModal";
 import {
   getDashboardURL,
   getEditURL,
+  getTrashURL,
   navigate,
   SETTINGS_URL,
-  TRASH_URL,
 } from "./router";
 import {
   addBrowserDrawing,
@@ -26,9 +27,12 @@ import {
 } from "./scene";
 import { matchesSearch } from "./search";
 import { Settings } from "./Settings";
+import { createStore } from "./store";
+import { moveDrawing } from "./teams/moveDrawing";
+import { canWriteIn } from "./teams/teamData";
+import { TeamBar, TeamsNav } from "./teams/TeamsUI";
 import { getTrashedItems, Trash, useTrashCleanup } from "./Trash";
 import {
-  canMoveFolder,
   getContents,
   getDepth,
   getPath,
@@ -50,7 +54,10 @@ import type { Drafts } from "./drafts";
 import type { User } from "./firebaseAccounts";
 import type { Item } from "./items";
 import type { AccountLibrary } from "./library";
+import type { MovePlace } from "./MoveModal";
 import type { AccountStore } from "./store";
+import type { Team } from "./teams/teamData";
+import type { TeamStore } from "./teams/teamStore";
 import type { Drawing, Folder, ParentId } from "./types";
 
 /** the editor may still be saving as the dashboard opens */
@@ -58,8 +65,12 @@ const DRAFTS_REFRESH_DELAY = 2000;
 /** how long a message stays */
 const MESSAGE_DURATION = 10_000;
 
+const ACCOUNT_NAME = "My drawings";
+const NO_ITEMS: readonly Item[] = [];
+
 type OpenModal =
-  | { type: "newDrawing" | "newFolder" | "signOut" }
+  | { type: "newDrawing" | "newFolder" }
+  | { type: "signOut"; unsavedCount: number }
   | ({ type: "rename" | "move" | "delete" } & { target: Item });
 
 const ITEM_ACTIONS = [
@@ -145,64 +156,7 @@ const ItemMenu = ({
   );
 };
 
-const MoveModal = ({
-  target,
-  folders,
-  onMove,
-  onClose,
-}: {
-  target: Item;
-  folders: readonly Folder[];
-  onMove: (parentId: ParentId) => Promise<unknown>;
-  onClose: () => void;
-}) => {
-  const current = getVisibleParentId(folders, target.item);
-  const [parentId, setParentId] = useState(current);
-
-  const options = folders
-    .filter(
-      (folder) =>
-        folder.id === current ||
-        target.type === "drawing" ||
-        canMoveFolder(folders, target.item.id, folder.id),
-    )
-    .map((folder) => ({
-      id: folder.id,
-      label: getPath(folders, folder.id)
-        .map(({ name }) => name)
-        .join(" / "),
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label));
-
-  return (
-    <Modal
-      title={`Move “${target.item.name}”`}
-      confirmLabel="Move"
-      canConfirm={parentId !== current}
-      onConfirm={() => onMove(parentId)}
-      onClose={onClose}
-    >
-      <label className="accounts-label" htmlFor="accounts-move-to">
-        Move to
-      </label>
-      <select
-        id="accounts-move-to"
-        className="accounts-input"
-        value={parentId ?? ""}
-        onChange={(event) => setParentId(event.target.value || null)}
-      >
-        <option value="">My drawings</option>
-        {options.map(({ id, label }) => (
-          <option key={id} value={id}>
-            {label}
-          </option>
-        ))}
-      </select>
-    </Modal>
-  );
-};
-
-/** Folders and drawings of the account, `null` until they're there. */
+/** All folders and drawings, `null` until they're there. */
 const useItems = (store: AccountStore) => {
   const [folders, setFolders] = useState<Folder[] | null>(null);
   const [drawings, setDrawings] = useState<Drawing[] | null>(null);
@@ -408,19 +362,37 @@ const BrowserDrawingOffer = ({ store }: { store: AccountStore }) => {
 export const Dashboard = ({
   user,
   store,
+  accountStore,
+  team,
+  teams,
+  teamStore,
+  onCreateTeam,
   drafts,
+  accountDrafts,
   library,
   folderId,
   isSettings,
-  isTrash,
+  isTrash: isTrashView,
   displayName,
   onDisplayNameChange,
   theme,
   onThemeChange,
 }: {
   user: User;
+  /** of the account, or the team if that's what is shown */
   store: AccountStore;
+  accountStore: AccountStore;
+  /** the one that's shown, or `null` for the account */
+  team: Team | null;
+  /** those they're in, or `null` if that isn't known */
+  teams: readonly Team[] | null;
+  teamStore: TeamStore;
+  /** returns its id */
+  onCreateTeam: (name: string) => Promise<string>;
+  /** of what's shown */
   drafts: Drafts;
+  /** those of teams as well */
+  accountDrafts: Drafts;
   library: AccountLibrary;
   folderId: ParentId;
   isSettings: boolean;
@@ -449,16 +421,20 @@ export const Dashboard = ({
     [allFolders, allDrawings],
   );
   const isOnline = useIsOnline();
-  const getNewComments = useNewComments(store, store, drawings);
+  const teamId = team?.id ?? null;
+  const canWrite = !team || canWriteIn(team);
+  const placeName = team?.name ?? ACCOUNT_NAME;
+  const getNewComments = useNewComments(store, accountStore, drawings);
   const [modal, setModal] = useState<OpenModal | null>(null);
   const [unsavedIds, setUnsavedIds] = useState<string[]>([]);
   const [message, setMessage] = useState<Message | null>(null);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
-  const libraryOffer = useLibraryOffer(store.id);
+  const libraryOffer = useLibraryOffer(accountStore.id);
 
   useSearchShortcut(searchRef);
 
+  const isTrash = isTrashView && canWrite;
   const page = isSettings ? "settings" : isTrash ? "trash" : `in ${folderId}`;
   const [shownPage, setShownPage] = useState(page);
   if (page !== shownPage) {
@@ -478,18 +454,13 @@ export const Dashboard = ({
   }, [drafts, drawings]);
 
   useEffect(() => {
-    document.title = isSettings
-      ? "Settings"
-      : isTrash
-      ? "Trash"
-      : "My drawings";
-  }, [isSettings, isTrash]);
+    document.title = isSettings ? "Settings" : isTrash ? "Trash" : placeName;
+  }, [isSettings, isTrash, placeName]);
 
   const requestSignOut = async () => {
-    const ids = await drafts.list().catch(() => []);
-    setUnsavedIds(ids);
-    if (ids.length) {
-      setModal({ type: "signOut" });
+    const { length } = await accountDrafts.list().catch(() => []);
+    if (length) {
+      setModal({ type: "signOut", unsavedCount: length });
     } else {
       await signOutUser();
     }
@@ -513,18 +484,30 @@ export const Dashboard = ({
   const isFull = !!drawings && drawings.length >= MAX_DRAWINGS;
   const isTooDeep = getDepth(folders ?? [], parentId) >= MAX_FOLDER_DEPTH;
 
-  /** Before they're deleted, so that nobody who has one open can go on. */
-  const closeShared = async (deleted: readonly Drawing[]) => {
+  /** So that nobody with the link who has one open can go on. */
+  const closeShared = async (drawings: readonly Drawing[]) => {
     if (isSharingEnabled) {
       await Promise.all(
-        deleted
+        drawings
           .filter(({ share }) => share)
           .map(({ id }) =>
-            // no reason not to delete the drawing: it's all that others load
-            setLiveAccess(store.id, id, null).catch(console.error),
+            // no reason not to go on: the drawing is all that others load
+            setLiveAccess(store, id, null).catch(console.error),
           ),
       );
     }
+  };
+
+  /** Before they're deleted for good. */
+  const closeDeleted = async (deleted: readonly Drawing[]) => {
+    if (isSharingEnabled) {
+      await Promise.all(
+        deleted
+          .filter(({ share }) => share || team)
+          .map(({ id }) => removeLive(store, id).catch(console.error)),
+      );
+    }
+    await Promise.all(deleted.map(({ id }) => drafts.delete(id)));
   };
 
   const getShared = ({ type, item }: Item) =>
@@ -539,7 +522,7 @@ export const Dashboard = ({
       const [folder] = getPath(folders ?? [], parentId).slice(-1);
       setMessage({
         text: `“${item.name}” is back in ${
-          folder ? `“${folder.name}”` : "My drawings"
+          folder || team ? `“${(folder ?? team!).name}”` : ACCOUNT_NAME
         }.`,
       });
     } catch (error) {
@@ -576,12 +559,30 @@ export const Dashboard = ({
   };
 
   const deleteForever = (ids: ReadonlySet<string>) =>
-    store.deleteTrashed(ids, async (deleted) => {
-      await closeShared(deleted);
-      await Promise.all(deleted.map(({ id }) => drafts.delete(id)));
-    });
+    store.deleteTrashed(ids, closeDeleted);
 
-  useTrashCleanup(trashedItems, deleteForever);
+  useTrashCleanup(canWrite ? trashedItems : NO_ITEMS, deleteForever);
+
+  const otherPlaces: MovePlace[] = [
+    ...(team ? [{ teamId: null, name: ACCOUNT_NAME }] : []),
+    ...(teams ?? [])
+      .filter((other) => other.id !== teamId && canWriteIn(other))
+      .map(({ id, name }) => ({ teamId: id, name })),
+  ];
+
+  const moveToPlace = async (drawing: Drawing, place: MovePlace) => {
+    await moveDrawing(
+      store,
+      place.teamId ? createStore(db, place.teamId, "teams") : accountStore,
+      drawing,
+      () => closeDeleted([drawing]),
+    );
+    setMessage({
+      text: `“${drawing.name}” is now in ${
+        place.teamId ? `“${place.name}”` : place.name
+      }.`,
+    });
+  };
 
   const closeModal = () => setModal(null);
 
@@ -597,6 +598,7 @@ export const Dashboard = ({
               navigate(
                 getEditURL(
                   await store.createDrawing(name, parentId, EMPTY_SCENE()),
+                  teamId,
                 ),
               )
             }
@@ -624,17 +626,27 @@ export const Dashboard = ({
           />
         );
       }
-      case "move":
+      case "move": {
+        const { target } = modal;
         return (
           <MoveModal
-            target={modal.target}
+            target={target}
             folders={folders ?? []}
+            placeName={placeName}
+            otherPlaces={otherPlaces}
+            isUnsaved={unsavedIds.includes(target.item.id)}
             onMove={(parentId) =>
-              store.move(modal.target.type, modal.target.item.id, parentId)
+              store.move(target.type, target.item.id, parentId)
             }
+            onMoveToPlace={async (place) => {
+              if (target.type === "drawing") {
+                await moveToPlace(target.item, place);
+              }
+            }}
             onClose={closeModal}
           />
         );
+      }
       case "delete":
         return (
           <Modal
@@ -658,15 +670,15 @@ export const Dashboard = ({
             confirmLabel="Sign out"
             isDanger
             onConfirm={async () => {
-              await drafts.clear();
+              await accountDrafts.clear();
               await signOutUser();
             }}
             onClose={closeModal}
           >
             <p>
-              {pluralize(unsavedIds.length, "file")} with changes that aren't in
-              your account yet. To keep them, cancel, and open each file marked
-              “Not saved yet” while you're online.
+              {pluralize(modal.unsavedCount, "file")} with changes that aren't
+              in your account yet. To keep them, cancel, and open each file
+              marked “Not saved yet” while you're online.
             </p>
           </Modal>
         );
@@ -691,18 +703,20 @@ export const Dashboard = ({
           {target.item.name}
           {isSearching && (
             <span className="accounts-item__path">
-              {["My drawings", ...getPlace(target.item)].join(" / ")}
+              {[placeName, ...getPlace(target.item)].join(" / ")}
             </span>
           )}
         </span>
         <span className="accounts-item__detail">{detail}</span>
       </PageLink>
-      <ItemMenu
-        name={target.item.name}
-        onSelect={(type) =>
-          type === "delete" ? deleteItem(target) : setModal({ type, target })
-        }
-      />
+      {canWrite && (
+        <ItemMenu
+          name={target.item.name}
+          onSelect={(type) =>
+            type === "delete" ? deleteItem(target) : setModal({ type, target })
+          }
+        />
+      )}
     </li>
   );
 
@@ -733,6 +747,7 @@ export const Dashboard = ({
     if (isTrash) {
       return (
         <Trash
+          title={team ? `Trash of “${team.name}”` : "Trash"}
           items={trashedItems}
           folders={allFolders ?? []}
           drawings={allDrawings ?? []}
@@ -749,7 +764,9 @@ export const Dashboard = ({
           {isSearching
             ? `No file or folder is called “${search.trim()}”.`
             : parentId === null
-            ? "Nothing here yet. Create a drawing to get started."
+            ? canWrite
+              ? "Nothing here yet. Create a drawing to get started."
+              : "Nothing here yet."
             : "This folder is empty."}
         </p>
       );
@@ -762,7 +779,7 @@ export const Dashboard = ({
           ).length;
           return renderItem(
             { type: "folder", item: folder },
-            getDashboardURL(folder.id),
+            getDashboardURL(folder.id, teamId),
             <FolderIcon />,
             pluralize(count, "item"),
           );
@@ -770,7 +787,7 @@ export const Dashboard = ({
         {visibleDrawings.map((drawing) =>
           renderItem(
             { type: "drawing", item: drawing },
-            getEditURL(drawing.id),
+            getEditURL(drawing.id, teamId),
             <DrawingIcon />,
             unsavedIds.includes(drawing.id) ? (
               <strong>Not saved yet</strong>
@@ -799,13 +816,13 @@ export const Dashboard = ({
         <nav aria-label="Main">
           <PageLink
             href={getDashboardURL()}
-            aria-current={isSettings || isTrash ? undefined : "page"}
+            aria-current={isSettings || isTrash || team ? undefined : "page"}
           >
             My drawings
           </PageLink>
           <PageLink
-            href={TRASH_URL}
-            aria-current={isTrash ? "page" : undefined}
+            href={getTrashURL()}
+            aria-current={isTrash && !team ? "page" : undefined}
           >
             Trash
           </PageLink>
@@ -833,8 +850,10 @@ export const Dashboard = ({
             // the name arrives a moment after the page
             key={displayName}
             user={user}
-            store={store}
-            drafts={drafts}
+            store={accountStore}
+            teams={teams ?? []}
+            teamStore={teamStore}
+            drafts={accountDrafts}
             displayName={displayName}
             onDisplayNameChange={onDisplayNameChange}
             theme={theme}
@@ -842,11 +861,28 @@ export const Dashboard = ({
             onSignOut={requestSignOut}
           />
         ) : isTrash ? (
-          renderItems()
+          <>
+            {team && (
+              <nav className="accounts-path" aria-label="Folder path">
+                <PageLink href={getDashboardURL(null, teamId)}>
+                  {team.name}
+                </PageLink>
+              </nav>
+            )}
+            {renderItems()}
+          </>
         ) : (
           <>
-            <BrowserDrawingOffer store={store} />
-            {libraryOffer.items && (
+            {isSharingEnabled && teams && (
+              <TeamsNav
+                teams={teams}
+                currentId={teamId}
+                isOnline={isOnline}
+                onCreate={onCreateTeam}
+              />
+            )}
+            {!team && <BrowserDrawingOffer store={store} />}
+            {!team && libraryOffer.items && (
               <LibraryOffer
                 items={libraryOffer.items}
                 onAdd={library.add}
@@ -855,33 +891,45 @@ export const Dashboard = ({
             )}
             {path.length > 0 && (
               <nav className="accounts-path" aria-label="Folder path">
-                <PageLink href={getDashboardURL()}>My drawings</PageLink>
+                <PageLink href={getDashboardURL(null, teamId)}>
+                  {placeName}
+                </PageLink>
                 {path.slice(0, -1).map((folder) => (
-                  <PageLink key={folder.id} href={getDashboardURL(folder.id)}>
+                  <PageLink
+                    key={folder.id}
+                    href={getDashboardURL(folder.id, teamId)}
+                  >
                     {folder.name}
                   </PageLink>
                 ))}
               </nav>
             )}
             <div className="accounts-title">
-              <h1>{path[path.length - 1]?.name ?? "My drawings"}</h1>
-              <button
-                type="button"
-                className="accounts-button"
-                disabled={!isLoaded || !isOnline || isTooDeep}
-                onClick={() => setModal({ type: "newFolder" })}
-              >
-                New folder
-              </button>
-              <button
-                type="button"
-                className="accounts-button accounts-button--primary"
-                disabled={!isLoaded || !isOnline || isFull}
-                onClick={() => setModal({ type: "newDrawing" })}
-              >
-                New drawing
-              </button>
+              <h1>{path[path.length - 1]?.name ?? placeName}</h1>
+              {canWrite && (
+                <>
+                  <button
+                    type="button"
+                    className="accounts-button"
+                    disabled={!isLoaded || !isOnline || isTooDeep}
+                    onClick={() => setModal({ type: "newFolder" })}
+                  >
+                    New folder
+                  </button>
+                  <button
+                    type="button"
+                    className="accounts-button accounts-button--primary"
+                    disabled={!isLoaded || !isOnline || isFull}
+                    onClick={() => setModal({ type: "newDrawing" })}
+                  >
+                    New drawing
+                  </button>
+                </>
+              )}
             </div>
+            {team && parentId === null && (
+              <TeamBar team={team} teamStore={teamStore} isOnline={isOnline} />
+            )}
             {isFolderMissing && (
               <p className="accounts-hint">
                 {allFolders?.some(({ id }) => id === folderId)
@@ -894,13 +942,14 @@ export const Dashboard = ({
                 You're offline. This list may be out of date.
               </p>
             )}
-            {isFull && (
+            {canWrite && isFull && (
               <p className="accounts-hint">
-                You have {MAX_DRAWINGS} drawings, which is the most an account
-                can have. Delete some to add new ones.
+                {team ? "The team has" : "You have"} {MAX_DRAWINGS} drawings,
+                which is the most {team ? "a team" : "an account"} can have.
+                Delete some to add new ones.
               </p>
             )}
-            {isTooDeep && (
+            {canWrite && isTooDeep && (
               <p className="accounts-hint">
                 Folders can be {MAX_FOLDER_DEPTH} deep, so this one can't have
                 more inside.

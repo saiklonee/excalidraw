@@ -231,7 +231,9 @@ export const openMenu = (page, name, action) =>
   page
     .getByRole("button", { name: `Actions for ${name}`, exact: true })
     .click()
-    .then(() => page.getByRole("button", { name: action }).click());
+    .then(() =>
+      page.getByRole("button", { name: action, exact: true }).click(),
+    );
 
 export const item = (page, name) =>
   page.locator(".accounts-item__link", { hasText: name });

@@ -552,6 +552,22 @@ const createTeam = async (db: Firestore, uid: string, id = newId()) => {
     ).rejects.toThrow(refused);
   });
 
+  it("should let who's removed take themselves off the list", async () => {
+    const { live, path, owner, editor, viewer } = await setup();
+    await set(ref(editor.db, `${live}/members/e`), present(true));
+    await set(ref(editor.db, `${live}/pointers/e`), "{}");
+    await remove(ref(owner, `${path}/members/${editor.uid}`));
+    await expect(
+      set(ref(editor.db, `${live}/members/e`), present(true)),
+    ).rejects.toThrow(refused);
+    await expect(
+      set(ref(editor.db, `${live}/pointers/e`), "{}"),
+    ).rejects.toThrow(refused);
+    await remove(ref(editor.db, `${live}/members/e`));
+    await remove(ref(editor.db, `${live}/pointers/e`));
+    expect((await get(ref(viewer.db, `${live}/members`))).val()).toBeNull();
+  });
+
   it("should open for whoever has the link once it's shared", async () => {
     const { live, path, editor, nobody } = await setup();
     await set(ref(editor.db, `${live}/access`), "view");

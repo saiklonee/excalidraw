@@ -57,7 +57,7 @@
       ]
     },
     {
-      "source": "/connect",
+      "source": "/(connect|join)",
       "headers": [
         {
           "key": "Content-Security-Policy",
@@ -132,6 +132,10 @@
     },
     {
       "source": "/shared",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/join",
       "destination": "/index.html"
     },
     {

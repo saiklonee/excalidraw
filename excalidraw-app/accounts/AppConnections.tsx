@@ -3,13 +3,20 @@ import { useEffect, useState } from "react";
 import { ErrorText, Modal } from "./ui";
 
 import type { AccountStore } from "./store";
+import type { Team } from "./teams/teamData";
 import type { Connection } from "./types";
 
 const formatDate = (time: number) =>
   new Date(time).toLocaleDateString(undefined, { dateStyle: "medium" });
 
 /** The settings for AI apps. */
-export const AppConnections = ({ store }: { store: AccountStore }) => {
+export const AppConnections = ({
+  store,
+  teams,
+}: {
+  store: AccountStore;
+  teams: readonly Team[];
+}) => {
   const address = `${window.location.origin}/mcp`;
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [hasFailed, setHasFailed] = useState(false);
@@ -30,7 +37,8 @@ export const AppConnections = ({ store }: { store: AccountStore }) => {
       <h2>AI apps</h2>
       <p>
         Connect an AI app like Claude, and ask it to draw diagrams in your
-        account or change the ones you have.
+        account or change the ones you have. When you connect it, you choose
+        whether it can use your teams as well.
       </p>
       <label className="accounts-label" htmlFor="accounts-mcp-address">
         Address to connect to
@@ -101,6 +109,9 @@ export const AppConnections = ({ store }: { store: AccountStore }) => {
                     <span className="accounts-hint">
                       {connection.host} · last used{" "}
                       {formatDate(connection.lastUsedAt)}
+                      {teams
+                        .filter(({ id }) => connection.teamIds.includes(id))
+                        .map(({ name }) => ` · also uses “${name}”`)}
                     </span>
                   </div>
                   <button

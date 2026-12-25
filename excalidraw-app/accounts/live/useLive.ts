@@ -1,4 +1,7 @@
-/** Connects the editor of a shared drawing with others who have it open. */
+/**
+ * Connects the editor of a shared drawing, or a team's, with others who have it
+ * open.
+ */
 import { restoreElements } from "@excalidraw/excalidraw";
 import { getDefaultAppState } from "@excalidraw/excalidraw/appState";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -52,6 +55,7 @@ type LiveOptions = {
   share: Share | null;
   /** the drawing as it is in the account */
   latest: Drawing | null;
+  /** the owner, or those of a team who can change its drawings */
   isOwner: boolean;
   memberName: string;
   /** the editor shows the drawing */
@@ -77,7 +81,9 @@ type LiveOptions = {
 export const useLive = (options: LiveOptions) => {
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  const { drawingId, share, latest, isReady, memberName } = options;
+  const { store, drawingId, share, latest, isReady, memberName } = options;
+  // those in a team draw together without a link
+  const isShared = share !== null || store.space === "teams";
 
   const sessionRef = useRef<LiveSession | null>(null);
   const [openedAt] = useState(Date.now);
@@ -166,7 +172,7 @@ export const useLive = (options: LiveOptions) => {
   // Declared before the effect that ends the saver: on leaving, the last
   // changes are handed over before the saver looks whose turn it is.
   useEffect(() => {
-    if (!isReady || !share) {
+    if (!isReady || !isShared) {
       sessionRef.current = null;
       return;
     }
@@ -178,9 +184,9 @@ export const useLive = (options: LiveOptions) => {
       openChannel: (handlers) =>
         openChannel(
           {
-            uid: store.id,
+            place: store,
             drawingId,
-            isOwner,
+            canShare: isOwner,
             share,
             member: { name: memberName, canEdit },
           },
@@ -235,7 +241,7 @@ export const useLive = (options: LiveOptions) => {
       );
       optionsRef.current.onCollaborators(new Map());
     };
-  }, [isReady, share, drawingId, mergeLatest]);
+  }, [isReady, isShared, share, drawingId, mergeLatest]);
 
   useEffect(() => {
     sessionRef.current?.setName(memberName);
@@ -269,7 +275,6 @@ export const useLive = (options: LiveOptions) => {
     return () => clearTimeout(timer);
   }, [latest, drawingId, isReady, share, mergeLatest]);
 
-  const isShared = share !== null;
   useEffect(() => {
     if (!isShared || !isReady || isConnected || isPaused) {
       setIsUnavailable(false);
@@ -338,7 +343,8 @@ export const useLive = (options: LiveOptions) => {
       sessionRef.current?.onSaved(scene);
     },
     onConflict: (saved: SavedScene) => {
-      if (!saved.drawing.share) {
+      const { store } = optionsRef.current;
+      if (!saved.drawing.share && store.space !== "teams") {
         return false;
       }
       if (!sessionRef.current) {

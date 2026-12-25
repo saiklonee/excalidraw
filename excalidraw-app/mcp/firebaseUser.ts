@@ -3,7 +3,7 @@ import { initializeFirestore } from "firebase/firestore";
 
 import { createStore } from "../accounts/store";
 
-import type { FirestoreSettings } from "firebase/firestore";
+import type { Firestore, FirestoreSettings } from "firebase/firestore";
 
 import type { AccountStore } from "../accounts/store";
 
@@ -57,7 +57,7 @@ let appCount = 0;
 export const withStore = async <T>(
   { config, useEmulator }: FirebaseEnv,
   { uid, idToken }: { uid: string; idToken: string },
-  callback: (store: AccountStore) => Promise<T>,
+  callback: (store: AccountStore, db: Firestore) => Promise<T>,
 ): Promise<T> => {
   const app = initializeApp(config, `mcp-${appCount++}`);
   const token = {
@@ -79,9 +79,8 @@ export const withStore = async <T>(
     },
   };
   try {
-    return await callback(
-      createStore(initializeFirestore(app, settings as FirestoreSettings), uid),
-    );
+    const db = initializeFirestore(app, settings as FirestoreSettings);
+    return await callback(createStore(db, uid), db);
   } finally {
     await deleteApp(app);
   }

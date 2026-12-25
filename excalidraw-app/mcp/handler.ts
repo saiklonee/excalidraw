@@ -1,5 +1,8 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
 
+import { createStore } from "../accounts/store";
+import { loadTeam } from "../accounts/teams/teamData";
+
 import { withStore } from "./firebaseUser";
 import {
   approveAuthorization,
@@ -56,14 +59,24 @@ const serveMcp = async (
   if (!access) {
     return askForSignIn(site, !!token);
   }
-  return withStore(site.firebase, access, async (store) => {
-    if (!(await store.useConnection(access.connectionId))) {
+  return withStore(site.firebase, access, async (store, db) => {
+    const connection = await store.useConnection(access.connectionId);
+    if (!connection) {
       return askForSignIn(site, true);
     }
     const handler = createMcpHandler(
       () =>
         createServer({
           store,
+          loadTeams: async () => {
+            const teams = await Promise.all(
+              connection.teamIds.map((id) => loadTeam(db, id, access.uid)),
+            );
+            return teams.flatMap((team) =>
+              // they may not be in it anymore
+              team ? [{ team, store: createStore(db, team.id, "teams") }] : [],
+            );
+          },
           icons: site.icons,
           origin: site.origin,
           appName: access.appName,

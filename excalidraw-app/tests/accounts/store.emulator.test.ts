@@ -539,12 +539,12 @@ vi.setConfig({ testTimeout: 30_000 });
     it("should end when deleted", async () => {
       const { store } = setup();
       const id = await store.createConnection("Claude", "claude.ai");
-      expect(await store.useConnection(id)).toBe(true);
+      expect(await store.useConnection(id)).toEqual({ teamIds: [] });
       expect(await first(store.watchConnections)).toMatchObject([
         { id, name: "Claude", host: "claude.ai" },
       ]);
       await store.deleteConnection(id);
-      expect(await store.useConnection(id)).toBe(false);
+      expect(await store.useConnection(id)).toBeNull();
       expect(await store.renewConnection(id, 0)).toBe(null);
     });
 
@@ -570,7 +570,7 @@ vi.setConfig({ testTimeout: 30_000 });
       });
       // copied by someone else
       expect(await store.renewConnection(id, 1)).toBe(null);
-      expect(await store.useConnection(id)).toBe(false);
+      expect(await store.useConnection(id)).toBeNull();
     });
 
     it("should end if its code is used twice", async () => {
@@ -581,7 +581,7 @@ vi.setConfig({ testTimeout: 30_000 });
         name: "Claude",
       });
       expect(await store.renewConnection(id, 0)).toBe(null);
-      expect(await store.useConnection(id)).toBe(false);
+      expect(await store.useConnection(id)).toBeNull();
     });
 
     it("should be the account's own", async () => {

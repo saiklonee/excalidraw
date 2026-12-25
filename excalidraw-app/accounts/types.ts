@@ -92,6 +92,8 @@ export type Connection = {
   createdAt: number;
   /** to the hour */
   lastUsedAt: number;
+  /** besides the account's own drawings */
+  teamIds: string[];
 };
 
 export type Scene = {

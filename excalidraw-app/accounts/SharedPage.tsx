@@ -40,25 +40,27 @@ const isNotShared = (error: any) =>
 /** Someone else's drawing, opened with the link they gave. */
 export const SharedPage = ({
   ownerId,
+  teamId,
   drawingId,
   isPresentation,
   ...themeProps
 }: {
   ownerId: string | null;
+  /** instead of `ownerId`, for a team's */
+  teamId: string | null;
   drawingId: string | null;
   isPresentation: boolean;
   theme: Theme | "system";
   editorTheme: Theme;
   onThemeChange: (theme: Theme | "system") => void;
 }) => {
-  const store = useMemo(
+  const store = useMemo(() => {
+    const id = teamId ?? ownerId;
     // Firestore doesn't take a path with "/" in an id
-    () =>
-      ownerId && drawingId && !`${ownerId}${drawingId}`.includes("/")
-        ? createStore(db, ownerId)
-        : null,
-    [ownerId, drawingId],
-  );
+    return id && drawingId && !`${id}${drawingId}`.includes("/")
+      ? createStore(db, id, teamId ? "teams" : "users")
+      : null;
+  }, [ownerId, teamId, drawingId]);
   const [loaded, setLoaded] = useState<LoadedDrawing | null>(null);
   const [error, setError] = useState<any>(null);
   const [attempt, setAttempt] = useState(0);
