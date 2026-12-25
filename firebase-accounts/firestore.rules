@@ -25,6 +25,14 @@ service cloud.firestore {
           || (resource != null && request.resource.data.updatedAt == resource.data.updatedAt);
       }
 
+      // when it was put in the trash, which can't be made up
+      function isTrashTime() {
+        let data = request.resource.data;
+        return !('trashedAt' in data)
+          || data.trashedAt == request.time
+          || (resource != null && resource.data.get('trashedAt', null) == data.trashedAt);
+      }
+
       function isChunk() {
         let data = request.resource.data;
         return data.keys().hasOnly(['data', 'revision'])
@@ -51,9 +59,10 @@ service cloud.firestore {
       match /folders/{folderId} {
         allow read, delete: if isOwner();
         allow create, update: if isOwner()
-          && request.resource.data.keys().hasOnly(['name', 'parentId', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['name', 'parentId', 'updatedAt', 'trashedAt'])
           && isName(request.resource.data.name)
           && isParentId(request.resource.data.parentId)
+          && isTrashTime()
           && isWriteTime();
       }
 
@@ -91,9 +100,12 @@ service cloud.firestore {
 
         function isDrawing() {
           let data = request.resource.data;
-          return data.keys().hasOnly(['name', 'parentId', 'revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt', 'backup', 'share', 'beforeSharing'])
+          return data.keys().hasOnly(['name', 'parentId', 'revision', 'saveId', 'chunkCount', 'imageIds', 'updatedAt', 'backup', 'share', 'beforeSharing', 'trashedAt'])
             && (!('backup' in data) || isBackup(data.backup))
             && (!('share' in data) || data.share in ['view', 'edit'])
+            // nobody else opens what's in the trash
+            && !('share' in data && 'trashedAt' in data)
+            && isTrashTime()
             && (!('beforeSharing' in data) || isBeforeSharing(data.beforeSharing))
             && isName(data.name)
             && isParentId(data.parentId)
@@ -147,6 +159,22 @@ service cloud.firestore {
             allow update, delete: if isOwner();
             allow create: if canEdit() && index.matches('[0-4]') && isChunk();
           }
+        }
+      }
+
+      // the shapes to use again, in one document and its chunks
+      match /library/main {
+        allow read, delete: if isOwner();
+        allow create, update: if isOwner()
+          && request.resource.data.keys().hasOnly(['revision', 'chunkCount', 'updatedAt'])
+          && request.resource.data.revision == (resource == null ? 1 : resource.data.revision + 1)
+          && request.resource.data.chunkCount is int
+          && request.resource.data.chunkCount >= 1 && request.resource.data.chunkCount <= 6
+          && request.resource.data.updatedAt == request.time;
+
+        match /chunks/{index} {
+          allow read, delete: if isOwner();
+          allow create, update: if isOwner() && index.matches('[0-5]') && isChunk();
         }
       }
 

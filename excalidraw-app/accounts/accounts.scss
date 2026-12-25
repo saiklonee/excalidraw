@@ -125,6 +125,10 @@
     color: var(--accounts-on-danger);
   }
 
+  &--quiet-danger {
+    color: var(--accounts-danger);
+  }
+
   &--primary:hover:not(:disabled),
   &--danger:hover:not(:disabled) {
     filter: brightness(0.92);
@@ -408,8 +412,71 @@
   }
 }
 
-.accounts-item__link[href*="folder="] svg {
+.accounts-item__link[href*="folder="] svg,
+.accounts-item__icon--folder svg {
   fill: var(--accounts-folder);
+}
+
+.accounts-trash-hint {
+  margin-bottom: 1rem;
+}
+
+.accounts-item--trashed {
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0.625rem 0.5rem;
+
+  .accounts-item__name {
+    flex-basis: 8rem;
+  }
+
+  .accounts-item__buttons {
+    display: flex;
+    gap: 0.5rem;
+  }
+}
+
+.accounts-item__path {
+  display: block;
+  overflow: hidden;
+  color: var(--accounts-muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.accounts-search {
+  margin-bottom: 1rem;
+}
+
+.accounts-message-bar {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 1.25rem;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  padding: 0 1rem;
+  pointer-events: none;
+
+  > div {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    max-width: 36rem;
+    padding: 0.5rem 0.5rem 0.5rem 1rem;
+    border: 1px solid var(--accounts-line);
+    border-radius: 0.5rem;
+    background: var(--accounts-bg);
+    box-shadow: 0 0.25rem 1rem rgb(27 27 31 / 16%);
+    pointer-events: auto;
+  }
+
+  p {
+    min-width: 0;
+    padding: 0.5rem 0.5rem 0.5rem 0;
+    overflow-wrap: anywhere;
+  }
 }
 
 .accounts-empty {
@@ -700,6 +767,17 @@
 @media (max-width: 40rem) {
   .accounts-header {
     padding: 0.75rem;
+
+    nav {
+      gap: 0;
+      margin-inline: -0.25rem;
+    }
+
+    nav a {
+      padding: 0.5rem;
+      font-size: 0.9375rem;
+      white-space: nowrap;
+    }
 
     // signing out is in the settings as well
     &__user,

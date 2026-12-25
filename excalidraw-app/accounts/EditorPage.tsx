@@ -8,14 +8,25 @@ import { getDashboardURL } from "./router";
 import { DrawingMissingError } from "./store";
 import {
   getActionErrorMessage,
+  ErrorText,
   LoadingPage,
   MessagePage,
   PageLink,
+  useAction,
 } from "./ui";
 
 import type { Drafts } from "./drafts";
 import type { LoadedDrawing } from "./Editor";
+import type { AccountLibrary } from "./library";
 import type { AccountStore } from "./store";
+import type { Drawing } from "./types";
+
+class InTrashError extends Error {
+  constructor() {
+    super("The drawing is in the trash");
+    this.name = "InTrashError";
+  }
+}
 
 const loadDrawing = async (
   store: AccountStore,
@@ -46,7 +57,11 @@ const loadDrawing = async (
       share: null,
     };
   }
-  return loadSavedDrawing(store, id);
+  const { drawing, json } = await store.loadScene(id);
+  if (await store.isInTrash(drawing)) {
+    throw new InTrashError();
+  }
+  return toLoadedDrawing(drawing, json);
 };
 
 export const loadSavedDrawing = async (
@@ -54,6 +69,11 @@ export const loadSavedDrawing = async (
   id: string,
 ): Promise<LoadedDrawing> => {
   const { drawing, json } = await store.loadScene(id);
+  return toLoadedDrawing(drawing, json);
+};
+
+const toLoadedDrawing = (drawing: Drawing, json: string): LoadedDrawing => {
+  const { id } = drawing;
   return {
     drawing: {
       id,
@@ -71,6 +91,25 @@ export const loadSavedDrawing = async (
   };
 };
 
+const InTrashPage = ({ onRestore }: { onRestore: () => Promise<unknown> }) => {
+  const { isBusy, error, run } = useAction();
+  return (
+    <MessagePage title="This file is in the trash">
+      <p>Restore it to open it.</p>
+      <button
+        type="button"
+        className="accounts-button accounts-button--primary"
+        disabled={isBusy}
+        onClick={() => run(onRestore)}
+      >
+        Restore
+      </button>
+      <ErrorText>{error}</ErrorText>
+      <PageLink href={getDashboardURL()}>Go to your dashboard</PageLink>
+    </MessagePage>
+  );
+};
+
 export const EditorPage = ({
   store,
   drafts,
@@ -80,6 +119,7 @@ export const EditorPage = ({
 }: {
   store: AccountStore;
   drafts: Drafts;
+  library: AccountLibrary;
   initialDrawingId: string;
   /** the drawing goes on as another file */
   onMoved: (initialDrawingId: string, id: string) => void;
@@ -107,6 +147,16 @@ export const EditorPage = ({
     };
   }, [store, drafts, drawingId, attempt]);
 
+  if (error instanceof InTrashError) {
+    return (
+      <InTrashPage
+        onRestore={async () => {
+          await store.restore("drawing", drawingId);
+          setAttempt((attempt) => attempt + 1);
+        }}
+      />
+    );
+  }
   if (error) {
     const isMissing = error instanceof DrawingMissingError;
     return (

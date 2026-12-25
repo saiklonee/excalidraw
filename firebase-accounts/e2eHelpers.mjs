@@ -175,6 +175,58 @@ export const countElements = async (page) => {
   return text ? JSON.parse(text).elements.length : 0;
 };
 
+/** What's selected, by its place. */
+export const addToLibrary = async (page, x, y) => {
+  await page.mouse.click(x, y, { button: "right" });
+  await page.getByText("Add to library").click();
+  await page.waitForTimeout(1500);
+};
+
+export const countLibraryItems = async (page) => {
+  await page.locator("canvas.interactive").waitFor();
+  await page.waitForTimeout(1500);
+  await page.getByTitle("Library", { exact: false }).first().click();
+  await page.waitForTimeout(1000);
+  const count = await page.locator(".library-unit__active").count();
+  await page.locator(".sidebar__close").click();
+  return count;
+};
+
+const FIRESTORE = "http://127.0.0.1:8085/v1";
+
+const askFirestore = async (path, method, body) => {
+  const response = await fetch(`${FIRESTORE}/${path}`, {
+    method,
+    headers: { Authorization: "Bearer owner" },
+    body: JSON.stringify(body),
+  });
+  assert.ok(response.ok, response.statusText);
+  return response.json();
+};
+
+/** As if things were put in the trash that long ago, around the rules. */
+export const ageTrash = async (days) => {
+  const found = await askFirestore(
+    "projects/demo-excalidraw/databases/(default)/documents:runQuery",
+    "POST",
+    {
+      structuredQuery: {
+        from: [{ collectionId: "drawings", allDescendants: true }],
+      },
+    },
+  );
+  const time = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  for (const { document } of found) {
+    if (document?.fields.trashedAt) {
+      await askFirestore(
+        `${document.name}?updateMask.fieldPaths=trashedAt`,
+        "PATCH",
+        { fields: { trashedAt: { timestampValue: time.toISOString() } } },
+      );
+    }
+  }
+};
+
 export const openMenu = (page, name, action) =>
   page
     .getByRole("button", { name: `Actions for ${name}`, exact: true })

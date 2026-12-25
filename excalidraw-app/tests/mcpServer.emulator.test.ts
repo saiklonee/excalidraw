@@ -290,6 +290,46 @@ const postToken = (params: Record<string, string>) =>
       ).toContain("no folder");
     });
 
+    it("keeps to what isn't in the trash", async () => {
+      const account = await signUp();
+      const { client } = await connectApp(account);
+      const create = async (name: string, inFolder?: string) =>
+        (await call(client, "create_drawing", { name, inFolder, shapes: [] }))
+          .id as string;
+      const { id: folder } = await call(client, "create_folder", { name: "F" });
+      const inside = await create("Inside", folder);
+      const alone = await create("Alone");
+      const kept = await create("Kept");
+      await account.inStore(async (store) => {
+        await store.trash("folder", folder);
+        await store.trash("drawing", alone);
+      });
+
+      const { folders, drawings } = await call(client, "list_drawings");
+      expect(folders).toEqual([]);
+      expect(drawings.map(({ id }: any) => id)).toEqual([kept]);
+      const shapes = [{ type: "text", x: 0, y: 0, text: "Hi" }];
+      for (const id of [inside, alone]) {
+        for (const answer of [
+          await call(client, "read_drawing", { id }),
+          await call(client, "edit_drawing", { id, add: shapes }),
+        ]) {
+          expect(answer.error).toContain("in the trash");
+        }
+      }
+      for (const [tool, args] of [
+        ["create_folder", { name: "G", inFolder: folder }],
+        ["create_drawing", { name: "G", inFolder: folder, shapes }],
+      ] as const) {
+        expect((await call(client, tool, args)).error).toContain(
+          "in the trash",
+        );
+      }
+      await account.inStore(async (store) => {
+        expect((await store.loadDrawing(alone)).revision).toBe(1);
+      });
+    });
+
     it("keeps each account to itself", async () => {
       const [alice, bob] = await Promise.all([signUp(), signUp()]);
       const [a, b] = await Promise.all([connectApp(alice), connectApp(bob)]);

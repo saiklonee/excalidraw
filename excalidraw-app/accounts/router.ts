@@ -11,6 +11,8 @@ export const getDashboardURL = (folderId: ParentId = null) =>
 
 export const SETTINGS_URL = `${APP_ROUTES.dashboard}?view=settings`;
 
+export const TRASH_URL = `${APP_ROUTES.dashboard}?view=trash`;
+
 export const getEditURL = (drawingId: string) =>
   `${APP_ROUTES.edit}?file=${encodeURIComponent(drawingId)}`;
 
@@ -60,5 +62,6 @@ export const useRoute = () => {
     /** the drawing on the whiteboard is to be shared */
     isWhiteboard: searchParams.has("whiteboard"),
     isSettings: searchParams.get("view") === "settings",
+    isTrash: searchParams.get("view") === "trash",
   };
 };

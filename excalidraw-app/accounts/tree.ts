@@ -1,7 +1,10 @@
-import type { Folder, ParentId } from "./types";
+import type { Drawing, Folder, ParentId } from "./types";
 
+/** not counting those in the trash */
 export const MAX_DRAWINGS = 200;
 export const MAX_FOLDER_DEPTH = 10;
+/** how long things are kept in the trash */
+export const TRASH_DAYS = 30;
 
 /** Folders from the top level down to `id`, which is included. */
 export const getPath = (folders: readonly Folder[], id: ParentId): Folder[] => {
@@ -79,3 +82,40 @@ export const getVisibleParentId = (
   const isLoop = folders.some((folder) => folder.id === path[0].parentId);
   return isLoop ? null : item.parentId;
 };
+
+/** Whether it, or a folder it's in, was put in the trash. */
+export const isInTrash = (
+  folders: readonly Folder[],
+  item: { parentId: ParentId; trashedAt: number | null },
+) =>
+  item.trashedAt !== null ||
+  getPath(folders, item.parentId).some(({ trashedAt }) => trashedAt !== null);
+
+/**
+ * All that goes with a folder when it's deleted. Without what was put in the
+ * trash on its own, which stays there.
+ */
+export const getContents = (
+  folders: readonly Folder[],
+  drawings: readonly Drawing[],
+  folderId: string,
+): { folders: Folder[]; drawings: Drawing[] } => {
+  const ids = getDescendantFolderIds(
+    folders.filter(({ trashedAt }) => trashedAt === null),
+    folderId,
+  );
+  return {
+    folders: folders.filter(({ id }) => ids.has(id)),
+    drawings: drawings.filter(
+      ({ parentId, trashedAt }) =>
+        trashedAt === null &&
+        parentId !== null &&
+        (parentId === folderId || ids.has(parentId)),
+    ),
+  };
+};
+
+export const isExpired = (
+  { trashedAt }: { trashedAt: number | null },
+  now: number,
+) => trashedAt !== null && now - trashedAt > TRASH_DAYS * 24 * 60 * 60 * 1000;

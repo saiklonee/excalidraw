@@ -14,7 +14,10 @@ export const PrivacyPage = () => (
         Your name, email address and profile picture, as given by Google when
         you sign in.
       </li>
-      <li>Your drawings with their images, and the names of your folders.</li>
+      <li>
+        Your drawings with their images, the names of your folders, and your
+        shape library.
+      </li>
       <li>When you created your account and last changed each drawing.</li>
       <li>The names of AI apps you connect, and when they were last used.</li>
     </ul>
@@ -52,9 +55,10 @@ export const PrivacyPage = () => (
 
     <h2>Deleting it</h2>
     <p>
-      Deleting a drawing or folder is permanent. To remove everything, choose
-      “Delete account” in the settings: it deletes your drawings, images,
-      folders and account.
+      Drawings and folders you delete go to the trash, where you can delete them
+      for good. What's older than 30 days there is deleted the next time you
+      open your dashboard. To remove everything, choose “Delete account” in the
+      settings: it deletes your drawings, images, folders, library and account.
     </p>
 
     <h2>Other services</h2>

@@ -19,8 +19,11 @@ import { createRequire } from "node:module";
 
 import {
   addIcons,
+  addToLibrary,
+  ageTrash,
   confirm,
   countElements,
+  countLibraryItems,
   createAIApp,
   drawRectangle,
   item,
@@ -51,6 +54,7 @@ await runTest(async () => {
       await page.goto(url);
       await page.getByRole("button", { name: "Sign in" }).waitFor();
       await drawRectangle(page, 400, 300);
+      await addToLibrary(page, 400, 340);
       // so that it's stored
       await page.waitForTimeout(1000);
       await page.getByTestId("main-menu-trigger").click();
@@ -71,7 +75,12 @@ await runTest(async () => {
     await signIn(page, aliceEmail);
     await page.getByText("There's a drawing on the whiteboard").waitFor();
     await page.getByText("Nothing here yet").waitFor();
+    await page.getByText("This browser's library has 1 item").waitFor();
     await screenshot(page, "dashboard-empty");
+    await page.getByRole("button", { name: "Add to my account" }).click();
+    await page
+      .getByText("This browser's library has")
+      .waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Add it" }).click();
     await item(page, "My first drawing").click();
     assert.equal(await countElements(page), 1);
@@ -172,6 +181,33 @@ await runTest(async () => {
     await context.close();
   });
 
+  await step("the library is there on another device", async () => {
+    const context = await newContext({ permissions });
+    const other = await context.newPage();
+    await other.goto(drawingURL);
+    await signIn(other, aliceEmail);
+    assert.equal(await countLibraryItems(other), 1);
+    // its browser has none to offer
+    assert.equal(await other.getByText("This browser's library").count(), 0);
+
+    // both add one, neither having the other's
+    await page.reload();
+    assert.equal(await countLibraryItems(page), 1);
+    for (const tab of [page, other]) {
+      await drawRectangle(tab, 900, 600);
+      await addToLibrary(tab, 900, 640);
+      await tab.keyboard.press("Delete");
+      await tab.waitForTimeout(500);
+      await waitForStatus(tab, "Saved");
+    }
+    await other.reload();
+    assert.equal(await countLibraryItems(other), 3);
+    await other.getByTitle("Library", { exact: false }).first().click();
+    await other.waitForTimeout(500);
+    await screenshot(other, "library");
+    await context.close();
+  });
+
   await step("icons from the panel, while signed out", async () => {
     const context = await newContext({ permissions });
     const visitor = await context.newPage();
@@ -226,6 +262,7 @@ await runTest(async () => {
     await openMenu(dashboard, "Archive", "Rename");
     await dashboard.getByRole("textbox", { name: "Name" }).fill("Old work");
     await confirm(dashboard, "Rename");
+    await dashboard.waitForTimeout(500);
     await openMenu(dashboard, "Old work", "Move to…");
     await dashboard.getByRole("combobox").selectOption({ label: "Work" });
     await confirm(dashboard, "Move");
@@ -241,6 +278,26 @@ await runTest(async () => {
     await item(dashboard, "Work").click();
     await item(dashboard, "Plan (copy from this device)").waitFor();
     await screenshot(dashboard, "folder");
+  });
+
+  await step("search finds things in all folders", async () => {
+    await dashboard.goto(`${url}/dashboard`);
+    await item(dashboard, "Work").waitFor();
+    await dashboard.keyboard.press("/");
+    await dashboard.keyboard.type("PLÁN");
+    await item(dashboard, "Work").first().waitFor();
+    assert.deepEqual(
+      await dashboard.locator(".accounts-item__path").allTextContents(),
+      ["My drawings / Work", "My drawings / Work"],
+    );
+    await screenshot(dashboard, "search");
+    await dashboard.keyboard.type("zz");
+    await dashboard.getByText("No file or folder is called").waitFor();
+    await dashboard.getByRole("searchbox").fill("old");
+    // opening a folder shows what's in it
+    await item(dashboard, "Old work").click();
+    await dashboard.getByText("This folder is empty").waitFor();
+    assert.equal(await dashboard.getByRole("searchbox").inputValue(), "");
   });
 
   await step("an AI app connects, draws and edits", async () => {
@@ -443,19 +500,112 @@ await runTest(async () => {
     await phone.getByTestId("main-menu-trigger").click();
     await phone.getByRole("menuitem", { name: "Back to dashboard" }).click();
     await item(phone, "Plan").first().waitFor();
+    await openMenu(phone, "Plan (copy from this device)", "Delete");
+    await phone.getByText("is in the trash").waitFor();
+    await screenshot(phone, "phone-deleted");
+    await phone.getByRole("link", { name: "Trash" }).click();
+    await phone.getByText("30 days left").waitFor();
+    await screenshot(phone, "phone-trash");
+    assert.equal(
+      await phone.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      ),
+      false,
+    );
+    await phone
+      .getByRole("button", { name: "Restore Plan (copy from this device)" })
+      .click();
+    await phone.getByText("is back in “Work”").waitFor();
     await context.close();
   });
 
-  await step("delete a folder with what's in it", async () => {
+  await step("the trash gives things back", async () => {
+    await dashboard.goto(`${url}/dashboard`);
+    await openMenu(dashboard, "My first drawing", "Delete");
+    await item(dashboard, "My first drawing").waitFor({ state: "detached" });
+    await screenshot(dashboard, "deleted");
+    await dashboard.getByRole("button", { name: "Undo" }).click();
+    await item(dashboard, "My first drawing").waitFor();
+
+    // open in another tab meanwhile
+    const open = await alice.newPage();
+    await open.goto(drawingURL);
+    await open.locator("canvas.interactive").waitFor();
+    await item(dashboard, "Work").click();
+    const folderURL = dashboard.url();
+    await openMenu(dashboard, "Plan", "Delete");
+    await open.getByText("This drawing was put in the trash").waitFor();
+    await screenshot(open, "editor-trashed");
+    await open.getByRole("button", { name: "Restore" }).click();
+    await open
+      .getByText("This drawing was put in the trash")
+      .waitFor({ state: "detached" });
+    await open.close();
+
     await dashboard.goto(`${url}/dashboard`);
     await openMenu(dashboard, "Work", "Delete");
+    await item(dashboard, "Work").waitFor({ state: "detached" });
+    await dashboard.goto(folderURL);
+    await dashboard.getByText("That folder is in the trash").waitFor();
+    await dashboard.goto(drawingURL);
+    await dashboard
+      .getByRole("heading", { name: "This file is in the trash" })
+      .waitFor();
+    await screenshot(dashboard, "file-in-trash");
+    await dashboard.getByRole("link", { name: "Go to your" }).click();
+    await dashboard.getByRole("link", { name: "Trash" }).click();
+    await dashboard.getByText("2 files and 1 folder · 30 days left").waitFor();
+    await screenshot(dashboard, "trash");
+    await dashboard.getByRole("button", { name: "Restore Work" }).click();
+    await dashboard.getByText("Nothing here.").waitFor();
+    await dashboard.goto(drawingURL);
+    assert.equal(await countElements(dashboard), 5);
+  });
+
+  await step("things are deleted for good after 30 days", async () => {
+    await dashboard.goto(`${url}/dashboard`);
+    await openMenu(dashboard, "My first drawing", "Delete");
+    await dashboard.getByText("is in the trash").waitFor();
+
+    // a device whose clock is wrong deletes nothing
+    const context = await newContext();
+    const early = await context.newPage();
+    await early.goto(`${url}/dashboard?view=trash`);
+    await signIn(early, aliceEmail);
+    await early.getByText("30 days left").waitFor();
+    await early.clock.setFixedTime(Date.now() + 60 * 24 * 60 * 60 * 1000);
+    await early.getByRole("link", { name: "My drawings" }).click();
+    await early.getByRole("link", { name: "Trash" }).click();
+    await early.getByText("About to be deleted").waitFor();
+    // so that it looks for what's to be deleted with that clock
+    await early.reload();
+    await early.getByText("My first drawing").waitFor();
+    await early.waitForTimeout(1500);
+    await dashboard.getByRole("link", { name: "Trash" }).click();
+    await dashboard.getByText("My first drawing").waitFor();
+    await context.close();
+
+    await ageTrash(29);
+    await dashboard.reload();
+    await dashboard.getByText("1 day left").waitFor();
+    await dashboard.waitForTimeout(1500);
+    await ageTrash(31);
+    await dashboard.reload();
+    await dashboard.getByText("Nothing here.").waitFor();
+  });
+
+  await step("delete a folder for good, with what's in it", async () => {
+    await dashboard.goto(`${url}/dashboard`);
+    await openMenu(dashboard, "Work", "Delete");
+    await dashboard.getByText("is in the trash").waitFor();
+    await dashboard.getByRole("link", { name: "Trash" }).click();
+    await dashboard.getByRole("button", { name: "Delete Work" }).click();
     await dashboard
       .getByText("Also deletes the 2 files and 1 folder")
       .waitFor();
     await screenshot(dashboard, "delete");
-    await confirm(dashboard, "Delete");
-    await item(dashboard, "Work").waitFor({ state: "detached" });
-    await item(dashboard, "My first drawing").waitFor();
+    await confirm(dashboard, "Delete forever");
+    await dashboard.getByText("Nothing here.").waitFor();
     await dashboard.goto(drawingURL);
     await dashboard.getByRole("heading", { name: "File not found" }).waitFor();
   });

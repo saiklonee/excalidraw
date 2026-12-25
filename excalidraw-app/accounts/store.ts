@@ -11,6 +11,8 @@
  *     users/{uid}/drawings/{id}/images    of a shared drawing, like those below
  *     users/{uid}/images/{id}             type
  *     users/{uid}/images/{id}/chunks/n    the image itself
+ *     users/{uid}/library/main            the shape library's revision
+ *     users/{uid}/library/main/chunks/n   the library itself
  *     users/{uid}/connections/{id}        an AI app that has access
  *
  * All writes are transactions, even those that read nothing: a plain write
@@ -39,6 +41,7 @@ import {
   splitBytes,
   unpackScene,
 } from "./chunks";
+import { getContents } from "./tree";
 
 import type {
   DocumentData,
@@ -50,6 +53,7 @@ import type {
 
 import type { Connection, Drawing, Folder, ParentId, Share } from "./types";
 
+type ItemType = "folder" | "drawing";
 type ChunksName = "chunks" | "backup" | "beforeSharing";
 
 const MAX_SCENE_CHUNKS = 6;
@@ -108,6 +112,7 @@ const toFolder = (snapshot: DocumentSnapshot): Folder => {
     name: data.name,
     parentId: data.parentId,
     updatedAt: toMillis(data.updatedAt),
+    trashedAt: data.trashedAt ? toMillis(data.trashedAt) : null,
   };
 };
 
@@ -119,6 +124,7 @@ const toDrawing = (snapshot: DocumentSnapshot): Drawing => {
     parentId: data.parentId,
     revision: data.revision,
     updatedAt: toMillis(data.updatedAt),
+    trashedAt: data.trashedAt ? toMillis(data.trashedAt) : null,
     imageIds: data.imageIds,
     saveId: data.saveId,
     share: data.share ?? null,
@@ -169,6 +175,7 @@ export const createStore = (db: Firestore, uid: string) => {
   const drawingsRef = collection(userRef, "drawings");
   const imagesRef = collection(userRef, "images");
   const connectionsRef = collection(userRef, "connections");
+  const libraryRef = doc(userRef, "library", "main");
 
   const write = (update: (transaction: Transaction) => void) =>
     runTransaction(db, async (transaction) => update(transaction));
@@ -181,6 +188,41 @@ export const createStore = (db: Firestore, uid: string) => {
         }
       });
     }
+  };
+
+  const deleteFields = async (refs: DocumentReference[], field: string) => {
+    for (let i = 0; i < refs.length; i += MAX_WRITES_PER_TRANSACTION) {
+      await write((transaction) => {
+        for (const ref of refs.slice(i, i + MAX_WRITES_PER_TRANSACTION)) {
+          transaction.update(ref, { [field]: deleteField() });
+        }
+      });
+    }
+  };
+
+  const getItemRef = (type: ItemType, id: string) =>
+    doc(type === "folder" ? foldersRef : drawingsRef, id);
+
+  const listFolders = async () =>
+    (await getDocsFromServer(foldersRef)).docs.map(toFolder);
+
+  const listDrawings = async () =>
+    (await getDocsFromServer(drawingsRef)).docs.map(toDrawing);
+
+  /** The folder and those it's in, empty if it's gone. */
+  const getFolderPath = async (
+    id: ParentId,
+    below: readonly Folder[] = [],
+  ): Promise<Folder[]> => {
+    if (id === null || below.some((folder) => folder.id === id)) {
+      return [...below];
+    }
+    const snapshot = await getDocFromServer(doc(foldersRef, id));
+    if (!snapshot.exists()) {
+      return [...below];
+    }
+    const folder = toFolder(snapshot);
+    return getFolderPath(folder.parentId, [...below, folder]);
   };
 
   const chunkRef = (
@@ -444,11 +486,9 @@ export const createStore = (db: Firestore, uid: string) => {
       onError: (error: Error) => void,
     ) => watch(connectionsRef, toConnection, onConnections, onError),
 
-    listFolders: async () =>
-      (await getDocsFromServer(foldersRef)).docs.map(toFolder),
+    listFolders,
 
-    listDrawings: async () =>
-      (await getDocsFromServer(drawingsRef)).docs.map(toDrawing),
+    listDrawings,
 
     async createFolder(name: string, parentId: ParentId) {
       const ref = doc(foldersRef);
@@ -480,44 +520,99 @@ export const createStore = (db: Firestore, uid: string) => {
       return ref.id;
     },
 
-    rename: (type: "folder" | "drawing", id: string, name: string) =>
+    rename: (type: ItemType, id: string, name: string) =>
       write((transaction) => {
-        transaction.update(
-          doc(type === "folder" ? foldersRef : drawingsRef, id),
-          { name },
-        );
+        transaction.update(getItemRef(type, id), { name });
       }),
 
-    move: (type: "folder" | "drawing", id: string, parentId: ParentId) =>
+    move: (type: ItemType, id: string, parentId: ParentId) =>
       write((transaction) => {
-        transaction.update(
-          doc(type === "folder" ? foldersRef : drawingsRef, id),
-          { parentId },
-        );
+        transaction.update(getItemRef(type, id), { parentId });
       }),
 
     /**
-     * Deletes folders with the drawings in them, and single drawings. Folders
-     * below have to be in `folderIds` as well.
+     * Puts it in the trash, with all that's in it if it's a folder. Nobody else
+     * opens what's in the trash, so sharing ends.
      */
-    async deleteItems({
-      folderIds = new Set(),
-      drawingId,
-    }: {
-      folderIds?: ReadonlySet<string>;
-      drawingId?: string;
-    }) {
-      // asked for, as the caller's list may lack the latest from other devices
-      const drawings = (await getDocsFromServer(drawingsRef)).docs.map(
-        toDrawing,
+    async trash(type: ItemType, id: string) {
+      const [folders, drawings] =
+        type === "folder"
+          ? await Promise.all([listFolders(), listDrawings()])
+          : [[], []];
+      const shared = getContents(folders, drawings, id).drawings.filter(
+        ({ share }) => share,
       );
-      const isDeleted = ({ id, parentId }: Drawing) =>
-        id === drawingId || (parentId !== null && folderIds.has(parentId));
-      const deleted = drawings.filter(isDeleted);
+      await deleteFields(
+        shared.map((drawing) => doc(drawingsRef, drawing.id)),
+        "share",
+      );
+      await write((transaction) => {
+        transaction.update(getItemRef(type, id), {
+          trashedAt: serverTimestamp(),
+          ...(type === "drawing" && { share: deleteField() }),
+        });
+      });
+    },
+
+    /**
+     * Puts it back where it was, or at the top level if that folder is gone or
+     * in the trash itself. Returns where it is.
+     */
+    async restore(type: ItemType, id: string): Promise<ParentId> {
+      const ref = getItemRef(type, id);
+      const snapshot = await getDocFromServer(ref);
+      if (!snapshot.exists()) {
+        throw new DrawingMissingError();
+      }
+      const { parentId } = snapshot.data() as { parentId: ParentId };
+      const path = await getFolderPath(parentId);
+      const isThere =
+        path.length > 0 && path.every(({ trashedAt }) => trashedAt === null);
+      const newParentId = isThere ? parentId : null;
+      await write((transaction) => {
+        transaction.update(ref, {
+          parentId: newParentId,
+          trashedAt: deleteField(),
+        });
+      });
+      return newParentId;
+    },
+
+    /** Whether the drawing or a folder it's in was put in the trash. */
+    isInTrash: async ({ parentId, trashedAt }: Drawing) =>
+      trashedAt !== null ||
+      (await getFolderPath(parentId)).some(
+        ({ trashedAt }) => trashedAt !== null,
+      ),
+
+    /**
+     * Deletes these folders and drawings for good, with what's in them, if
+     * they're in the trash. Goes by what the server has: they may have been
+     * restored on another device.
+     */
+    async deleteTrashed(
+      ids: ReadonlySet<string>,
+      beforeDelete?: (drawings: readonly Drawing[]) => Promise<unknown>,
+    ) {
+      const [folders, drawings] = await Promise.all([
+        listFolders(),
+        listDrawings(),
+      ]);
+      const isDeleted = (item: Folder | Drawing) =>
+        item.trashedAt !== null && ids.has(item.id);
+      const deletedFolders = new Set(folders.filter(isDeleted));
+      const deletedDrawings = new Set(drawings.filter(isDeleted));
+      for (const { id } of [...deletedFolders]) {
+        const contents = getContents(folders, drawings, id);
+        contents.folders.forEach((folder) => deletedFolders.add(folder));
+        contents.drawings.forEach((drawing) => deletedDrawings.add(drawing));
+      }
+      const deleted = [...deletedDrawings];
+      await beforeDelete?.(deleted);
 
       await deleteRefs([
         ...(await Promise.all(deleted.map(getDrawingRefs))).flat(),
-        ...[...folderIds].map((id) => doc(foldersRef, id)),
+        ...[...deletedFolders].map(({ id }) => doc(foldersRef, id)),
       ]);
 
       const deletedImageIds = new Set(deleted.flatMap(getAllImageIds));
@@ -526,7 +621,7 @@ export const createStore = (db: Firestore, uid: string) => {
       }
       const usedImageIds = new Set(
         drawings
-          .filter((drawing) => !isDeleted(drawing))
+          .filter((drawing) => !deletedDrawings.has(drawing))
           .flatMap(getAllImageIds),
       );
       const images = await getDocsFromServer(imagesRef);
@@ -541,6 +636,51 @@ export const createStore = (db: Firestore, uid: string) => {
           )
           .flatMap((image) => getImageRefs(image.ref, image.data().chunkCount)),
       );
+    },
+
+    /** `null` if there's none yet. */
+    async loadLibrary(): Promise<{ revision: number; json: string } | null> {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const data = (await getDocFromServer(libraryRef)).data();
+        if (!data) {
+          return null;
+        }
+        const chunks = await readChunks(libraryRef);
+        // else it was saved between the two reads
+        if (
+          chunks.length === data.chunkCount &&
+          chunks.every((chunk) => chunk.revision === data.revision)
+        ) {
+          return {
+            revision: data.revision,
+            json: await unpackScene(chunks.map((chunk) => chunk.bytes)),
+          };
+        }
+      }
+      throw new Error("The library kept changing while it was being loaded");
+    },
+
+    /** `baseRevision` is 0 if there was none. Returns the new revision. */
+    async saveLibrary(json: string, baseRevision: number): Promise<number> {
+      const chunks = await packScene(json);
+      return runTransaction(db, async (transaction) => {
+        const data = (await transaction.get(libraryRef)).data();
+        if ((data?.revision ?? 0) !== baseRevision) {
+          throw new RevisionConflictError();
+        }
+        const revision = baseRevision + 1;
+        transaction.set(libraryRef, {
+          revision,
+          chunkCount: chunks.length,
+          updatedAt: serverTimestamp(),
+        });
+        setChunks(transaction, libraryRef, chunks, revision);
+        const previousCount = data?.chunkCount ?? 0;
+        for (let index = chunks.length; index < previousCount; index++) {
+          transaction.delete(chunkRef(libraryRef, index));
+        }
+        return revision;
+      });
     },
 
     async loadScene(id: string): Promise<{ drawing: Drawing; json: string }> {
@@ -842,6 +982,10 @@ export const createStore = (db: Firestore, uid: string) => {
           getImageRefs(item.ref, item.data().chunkCount),
         ),
         ...folders.docs.map((item) => item.ref),
+        ...Array.from({ length: MAX_SCENE_CHUNKS }, (_, index) =>
+          chunkRef(libraryRef, index),
+        ),
+        libraryRef,
         userRef,
       ]);
     },

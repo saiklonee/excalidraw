@@ -6,7 +6,13 @@ import type { ExcalidrawElement } from "@excalidraw/element/types";
 import { SceneTooLargeError } from "../accounts/chunks";
 import { getEditURL } from "../accounts/router";
 import { DrawingMissingError, RevisionConflictError } from "../accounts/store";
-import { getDepth, MAX_DRAWINGS, MAX_FOLDER_DEPTH } from "../accounts/tree";
+import { matchesSearch } from "../accounts/search";
+import {
+  getDepth,
+  isInTrash,
+  MAX_DRAWINGS,
+  MAX_FOLDER_DEPTH,
+} from "../accounts/tree";
 
 import { ICON_GROUPS, searchIcons } from "../icons/catalog";
 import { toIconImage } from "../icons/iconElements";
@@ -22,7 +28,7 @@ import {
 } from "./shapes";
 
 import type { AccountStore } from "../accounts/store";
-import type { ParentId } from "../accounts/types";
+import type { Drawing, Folder, ParentId } from "../accounts/types";
 import type { IconLibrary } from "./iconLibrary";
 import type { IconImages, NewShape } from "./shapes";
 
@@ -148,10 +154,22 @@ export const createServer = ({
 
   const checkFolder = async (id: ParentId) => {
     const folders = await store.listFolders();
-    if (id !== null && !folders.some((folder) => folder.id === id)) {
+    const folder = folders.find((folder) => folder.id === id);
+    if (id !== null && !folder) {
       throw new ToolError(`There's no folder with the id "${id}".`);
     }
+    if (folder && isInTrash(folders, folder)) {
+      throw new ToolError("That folder is in the trash. Use another one.");
+    }
     return folders;
+  };
+
+  const checkNotInTrash = async (drawing: Drawing) => {
+    if (await store.isInTrash(drawing)) {
+      throw new ToolError(
+        "That drawing is in the trash. The person can restore it from there.",
+      );
+    }
   };
 
   server.registerTool(
@@ -171,8 +189,8 @@ export const createServer = ({
           store.listFolders(),
           store.listDrawings(),
         ]);
-        const matches = (item: { name: string }) =>
-          item.name.toLowerCase().includes(search?.trim().toLowerCase() ?? "");
+        const matches = (item: Folder | Drawing) =>
+          !isInTrash(folders, item) && matchesSearch(item.name, search ?? "");
         return {
           folders: folders.filter(matches).map(({ id, name, parentId }) => ({
             id,
@@ -212,6 +230,7 @@ export const createServer = ({
     ({ id, start = 0 }) =>
       run(async () => {
         const { drawing, json } = await store.loadScene(id);
+        await checkNotInTrash(drawing);
         const shapes = describeElements(JSON.parse(json).elements);
         const end = start + MAX_SHAPES_PER_CALL;
         return {
@@ -315,11 +334,14 @@ export const createServer = ({
       run(async () => {
         const images = await loadIconImages(icons, shapes);
         const { elements, addedIds } = createElements(shapes, images);
-        const [, drawings] = await Promise.all([
+        const [folders, drawings] = await Promise.all([
           checkFolder(inFolder),
           store.listDrawings(),
         ]);
-        if (drawings.length >= MAX_DRAWINGS) {
+        if (
+          drawings.filter((drawing) => !isInTrash(folders, drawing)).length >=
+          MAX_DRAWINGS
+        ) {
           throw new ToolError(
             `The account has ${MAX_DRAWINGS} drawings, which is the most it can have. The person has to delete one first.`,
           );
@@ -369,6 +391,7 @@ export const createServer = ({
         const images = await loadIconImages(icons, add);
         for (let tries = 1; ; tries++) {
           const { drawing, json } = await store.loadScene(id);
+          await checkNotInTrash(drawing);
           const scene = JSON.parse(json);
           const { elements, addedIds } = editElements(
             scene.elements,

@@ -277,7 +277,8 @@ vi.setConfig({ testTimeout: 30_000 });
       json: "{}",
       imageIds: ["shared"],
     });
-    await store.deleteItems({ folderIds: new Set([parent, child]) });
+    await store.trash("folder", parent);
+    await store.deleteTrashed(new Set([parent]));
     expect(
       (await first<Folder>(store.watchFolders)).map(({ id }) => id),
     ).toEqual([other]);
@@ -287,6 +288,156 @@ vi.setConfig({ testTimeout: 30_000 });
     expect(await store.loadImage("shared" as FileId)).not.toBe(null);
     // may belong to a drawing that's about to be saved
     expect(await store.loadImage("fresh" as FileId)).not.toBe(null);
+  });
+
+  describe("trash", () => {
+    const EMPTY = { json: "{}", imageIds: [] };
+    const denied = { code: "permission-denied" };
+
+    it("should shut others out, and give things back", async () => {
+      const { uid, store } = setup();
+      const folder = await store.createFolder("Folder", null);
+      const below = await store.createFolder("Below", folder);
+      const alone = await store.createDrawing("Alone", null, EMPTY);
+      const inside = await store.createDrawing("Inside", below, EMPTY);
+      await store.setShare(alone, "view");
+      await store.setShare(inside, "edit");
+      const guest = createStore(connect(null), uid);
+      await guest.loadScene(alone);
+      await guest.loadScene(inside);
+
+      await store.trash("drawing", alone);
+      await store.trash("folder", folder);
+      for (const id of [alone, inside]) {
+        await expect(guest.loadScene(id)).rejects.toMatchObject(denied);
+        expect(await store.isInTrash(await store.loadDrawing(id))).toBe(true);
+      }
+      // the mark is the server's time
+      const { trashedAt } = await store.loadDrawing(alone);
+      expect(Math.abs(Date.now() - trashedAt!)).toBeLessThan(60_000);
+
+      expect(await store.restore("drawing", alone)).toBe(null);
+      expect(await store.restore("folder", folder)).toBe(null);
+      for (const id of [alone, inside]) {
+        const drawing = await store.loadDrawing(id);
+        expect(await store.isInTrash(drawing)).toBe(false);
+        expect(drawing).toMatchObject({ share: null, trashedAt: null });
+      }
+      expect((await store.loadDrawing(inside)).parentId).toBe(below);
+    });
+
+    it("should put things at the top level if their folder isn't there", async () => {
+      const { store } = setup();
+      const gone = await store.createFolder("Gone", null);
+      const trashed = await store.createFolder("Trashed", null);
+      const inTrashed = await store.createFolder("In trashed", trashed);
+      const ids = [
+        await store.createDrawing("A", gone, EMPTY),
+        await store.createDrawing("B", inTrashed, EMPTY),
+      ];
+      for (const id of ids) {
+        await store.trash("drawing", id);
+      }
+      await store.trash("folder", gone);
+      await store.trash("folder", trashed);
+      // what was trashed on its own isn't deleted with the folder
+      await store.deleteTrashed(new Set([gone]));
+      for (const id of ids) {
+        expect(await store.restore("drawing", id)).toBe(null);
+        expect((await store.loadScene(id)).drawing.parentId).toBe(null);
+      }
+      await expect(store.restore("folder", gone)).rejects.toThrow(
+        DrawingMissingError,
+      );
+    });
+
+    it("should not delete what was restored meanwhile", async () => {
+      const { store } = setup();
+      const restored = await store.createDrawing("A", null, EMPTY);
+      const folder = await store.createFolder("F", null);
+      const inside = await store.createDrawing("B", folder, EMPTY);
+      const other = await store.createDrawing("C", null, EMPTY);
+      for (const id of [restored, other]) {
+        await store.trash("drawing", id);
+      }
+      await store.trash("folder", folder);
+      await store.restore("drawing", restored);
+      await store.restore("folder", folder);
+
+      const deleted: string[] = [];
+      await store.deleteTrashed(
+        new Set([restored, folder, other]),
+        async (drawings) => {
+          deleted.push(...drawings.map(({ id }) => id));
+        },
+      );
+      expect(deleted).toEqual([other]);
+      await store.loadScene(restored);
+      await store.loadScene(inside);
+      await expect(store.loadScene(other)).rejects.toThrow(DrawingMissingError);
+    });
+
+    it("should refuse what the app wouldn't write", async () => {
+      const { uid, db, store } = setup();
+      const id = await store.createDrawing("A", null, EMPTY);
+      const drawing = doc(db, "users", uid, "drawings", id);
+      const past = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      for (const change of [
+        { trashedAt: past },
+        { trashedAt: true },
+        { trashedAt: serverTimestamp(), share: "view" },
+      ]) {
+        await expect(updateDoc(drawing, change)).rejects.toMatchObject(denied);
+      }
+      await store.trash("drawing", id);
+      await expect(store.setShare(id, "view")).rejects.toMatchObject(denied);
+      // an editor that's still open can save
+      await store.saveScene(id, save(1));
+      expect((await store.loadDrawing(id)).trashedAt).not.toBe(null);
+    });
+  });
+
+  describe("library", () => {
+    const denied = { code: "permission-denied" };
+
+    it("should be saved and loaded, whatever its size", async () => {
+      const { store } = setup();
+      expect(await store.loadLibrary()).toBe(null);
+      const large = JSON.stringify(
+        Array.from({ length: 150_000 }, () => Math.random()),
+      );
+      let revision = 0;
+      for (const json of [large, "[]"]) {
+        revision = await store.saveLibrary(json, revision);
+        expect(await store.loadLibrary()).toEqual({ revision, json });
+      }
+    });
+
+    it("should refuse a save based on an older revision", async () => {
+      const { store } = setup();
+      await store.saveLibrary("[1]", 0);
+      for (const revision of [0, 2]) {
+        await expect(store.saveLibrary("[2]", revision)).rejects.toThrow(
+          RevisionConflictError,
+        );
+      }
+      expect((await store.loadLibrary())!.json).toBe("[1]");
+    });
+
+    it("should be the account's own", async () => {
+      const { uid, store } = setup();
+      await store.saveLibrary("[]", 0);
+      for (const db of [connect(newUid()), connect(null)]) {
+        const stranger = createStore(db, uid);
+        await expect(stranger.loadLibrary()).rejects.toMatchObject(denied);
+        await expect(stranger.saveLibrary("[]", 1)).rejects.toMatchObject(
+          denied,
+        );
+        await expect(
+          getDocs(collection(db, "users", uid, "library/main/chunks")),
+        ).rejects.toMatchObject(denied);
+      }
+    });
   });
 
   describe("changes by AI apps", () => {
@@ -360,9 +511,11 @@ vi.setConfig({ testTimeout: 30_000 });
       const kept = await store.createDrawing("A", null, scene("{}", ["a"]));
       await store.saveSceneAsApp(kept, asApp("{}", 1));
       const other = await store.createDrawing("B", null, scene("{}", ["a"]));
-      await store.deleteItems({ drawingId: other });
+      await store.trash("drawing", other);
+      await store.deleteTrashed(new Set([other]));
       expect(await store.loadImage("a" as FileId)).not.toBe(null);
-      await store.deleteItems({ drawingId: kept });
+      await store.trash("drawing", kept);
+      await store.deleteTrashed(new Set([kept]));
       expect(await store.loadImage("a" as FileId)).toBe(null);
     });
 
@@ -461,9 +614,11 @@ vi.setConfig({ testTimeout: 30_000 });
       appName: "Claude",
     });
     await store.createConnection("Claude", "claude.ai");
+    await store.saveLibrary("{}", 0);
     await store.deleteEverything();
     const user = doc(db, "users", uid);
     expect((await getDoc(user)).exists()).toBe(false);
+    expect((await getDoc(doc(user, "library/main"))).exists()).toBe(false);
     for (const path of [
       "folders",
       "drawings",
@@ -472,6 +627,7 @@ vi.setConfig({ testTimeout: 30_000 });
       `drawings/${id}/chunks`,
       `drawings/${id}/backup`,
       "images/img/chunks",
+      "library/main/chunks",
     ]) {
       expect((await getDocs(collection(user, path))).size).toBe(0);
     }

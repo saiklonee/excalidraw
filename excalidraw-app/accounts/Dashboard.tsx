@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { DotsHorizontalIcon } from "@excalidraw/excalidraw/components/icons";
 
@@ -7,7 +7,15 @@ import type { Theme } from "@excalidraw/element/types";
 import { isSharingEnabled, WHITEBOARD_URL } from "./config";
 import { signOutUser } from "./firebaseAccounts";
 import { setLiveAccess } from "./live/connect";
-import { getDashboardURL, getEditURL, navigate, SETTINGS_URL } from "./router";
+import { DrawingIcon, FolderIcon, formatTime, pluralize } from "./items";
+import { LibraryOffer, useLibraryOffer } from "./LibraryOffer";
+import {
+  getDashboardURL,
+  getEditURL,
+  navigate,
+  SETTINGS_URL,
+  TRASH_URL,
+} from "./router";
 import {
   addBrowserDrawing,
   EMPTY_SCENE,
@@ -15,65 +23,43 @@ import {
   setBrowserDrawingOffered,
   wasBrowserDrawingOffered,
 } from "./scene";
+import { matchesSearch } from "./search";
 import { Settings } from "./Settings";
+import { getTrashedItems, Trash, useTrashCleanup } from "./Trash";
 import {
   canMoveFolder,
+  getContents,
   getDepth,
-  getDescendantFolderIds,
   getPath,
   getVisibleParentId,
+  isInTrash,
   MAX_DRAWINGS,
   MAX_FOLDER_DEPTH,
 } from "./tree";
-import { ErrorText, Modal, NameModal, PageLink, useAction } from "./ui";
+import {
+  ErrorText,
+  getActionErrorMessage,
+  Modal,
+  NameModal,
+  PageLink,
+  useAction,
+} from "./ui";
 
 import type { Drafts } from "./drafts";
 import type { User } from "./firebaseAccounts";
+import type { Item } from "./items";
+import type { AccountLibrary } from "./library";
 import type { AccountStore } from "./store";
 import type { Drawing, Folder, ParentId } from "./types";
 
 /** the editor may still be saving as the dashboard opens */
 const DRAFTS_REFRESH_DELAY = 2000;
-
-type Item =
-  | { type: "folder"; item: Folder }
-  | { type: "drawing"; item: Drawing };
+/** how long a message stays */
+const MESSAGE_DURATION = 10_000;
 
 type OpenModal =
   | { type: "newDrawing" | "newFolder" | "signOut" }
   | ({ type: "rename" | "move" | "delete" } & { target: Item });
-
-const pluralize = (count: number, noun: string) =>
-  `${count} ${noun}${count === 1 ? "" : "s"}`;
-
-const formatTime = (time: number) => {
-  const date = new Date(time);
-  const now = new Date();
-  if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString(undefined, {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  }
-  return date.toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "short",
-    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
-  });
-};
-
-const FolderIcon = () => (
-  <svg viewBox="0 0 32 28" aria-hidden="true">
-    <path d="M3.2 24.1C2.5 18 2.7 10.300 3.1 5.200c.1-1.300.900-2 2.200-2.100 2.300-.2 4.600-.2 6.700.100 1.500.2 2.200 2.900 3.700 3.200 3.700.500 8-.1 11.200.4 1.300.2 1.900 1 2 2.200.300 4.600.3 9.700-.1 14.300-.1 1.300-.9 2-2.200 2.100-6.900.5-14.500.4-21.200-.1-1.300-.1-2-.5-2.200-1.200z" />
-  </svg>
-);
-
-const DrawingIcon = () => (
-  <svg viewBox="0 0 32 28" aria-hidden="true">
-    <path d="M6.300 2.700c5.900-.4 13.400-.5 19.400-.1.5 7.300.5 15.500 0 22.700-6 .5-13.300.4-19.300 0-.6-7-.6-15.500-.1-22.600z" />
-    <path d="M10.500 17.800c2.300-5.600 4.500-8.300 5.700-7.700 1.400.7-2.300 6.800-.7 7.500 1.300.6 2.800-3.300 4.200-2.800.9.300.3 2.300 1.900 2.400" />
-  </svg>
-);
 
 const ITEM_ACTIONS = [
   { type: "rename", label: "Rename" },
@@ -215,31 +201,6 @@ const MoveModal = ({
   );
 };
 
-const getDeleteText = (
-  target: Item,
-  folders: Folder[],
-  drawings: Drawing[],
-) => {
-  if (target.type === "drawing") {
-    return "This can't be undone.";
-  }
-  const folderIds = getDescendantFolderIds(folders, target.item.id);
-  const folderCount = folderIds.size;
-  folderIds.add(target.item.id);
-  const drawingCount = drawings.filter(
-    ({ parentId }) => parentId && folderIds.has(parentId),
-  ).length;
-  const contents = [
-    drawingCount && pluralize(drawingCount, "file"),
-    folderCount && pluralize(folderCount, "folder"),
-  ].filter(Boolean);
-  return contents.length
-    ? `Also deletes the ${contents.join(
-        " and ",
-      )} inside it. This can't be undone.`
-    : "The folder is empty. This can't be undone.";
-};
-
 /** Folders and drawings of the account, `null` until they're there. */
 const useItems = (store: AccountStore) => {
   const [folders, setFolders] = useState<Folder[] | null>(null);
@@ -267,6 +228,67 @@ const useItems = (store: AccountStore) => {
     error,
     retry: () => setAttempt((attempt) => attempt + 1),
   };
+};
+
+type Message = { text: string; undo?: () => Promise<unknown> };
+
+/** Tells what was done. The trash has it as well, once this is gone. */
+const MessageBar = ({
+  message,
+  onClose,
+}: {
+  message: Message | null;
+  onClose: () => void;
+}) => {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (message) {
+      const timeout = setTimeout(() => onCloseRef.current(), MESSAGE_DURATION);
+      return () => clearTimeout(timeout);
+    }
+  }, [message]);
+  return (
+    // there also without a message, else it isn't read out
+    <div className="accounts-message-bar" role="status">
+      {message && (
+        <div>
+          <p>{message.text}</p>
+          {message.undo && (
+            <button
+              type="button"
+              className="accounts-button"
+              onClick={message.undo}
+            >
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** `/` goes to the search box, unless something's being typed. */
+const useSearchShortcut = (ref: React.RefObject<HTMLInputElement | null>) => {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (
+        event.key === "/" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !target.closest("input, textarea, select, dialog") &&
+        ref.current
+      ) {
+        event.preventDefault();
+        ref.current.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [ref]);
 };
 
 const useIsOnline = () => {
@@ -331,8 +353,10 @@ export const Dashboard = ({
   user,
   store,
   drafts,
+  library,
   folderId,
   isSettings,
+  isTrash,
   displayName,
   onDisplayNameChange,
   theme,
@@ -341,17 +365,51 @@ export const Dashboard = ({
   user: User;
   store: AccountStore;
   drafts: Drafts;
+  library: AccountLibrary;
   folderId: ParentId;
   isSettings: boolean;
+  isTrash: boolean;
   displayName: string;
   onDisplayNameChange: (displayName: string) => Promise<void>;
   theme: Theme | "system";
   onThemeChange: (theme: Theme | "system") => void;
 }) => {
-  const { folders, drawings, error, retry } = useItems(store);
+  const {
+    folders: allFolders,
+    drawings: allDrawings,
+    error,
+    retry,
+  } = useItems(store);
+  const { folders, drawings, trashedItems } = useMemo(
+    () => ({
+      folders:
+        allFolders?.filter((folder) => !isInTrash(allFolders, folder)) ?? null,
+      drawings:
+        (allFolders &&
+          allDrawings?.filter((drawing) => !isInTrash(allFolders, drawing))) ??
+        null,
+      trashedItems: getTrashedItems(allFolders ?? [], allDrawings ?? []),
+    }),
+    [allFolders, allDrawings],
+  );
   const isOnline = useIsOnline();
   const [modal, setModal] = useState<OpenModal | null>(null);
   const [unsavedIds, setUnsavedIds] = useState<string[]>([]);
+  const [message, setMessage] = useState<Message | null>(null);
+  const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const libraryOffer = useLibraryOffer(store.uid);
+
+  useSearchShortcut(searchRef);
+
+  const page = isSettings ? "settings" : isTrash ? "trash" : `in ${folderId}`;
+  const [shownPage, setShownPage] = useState(page);
+  if (page !== shownPage) {
+    // these were for the previous page
+    setShownPage(page);
+    setSearch("");
+    setMessage(null);
+  }
 
   useEffect(() => {
     const refresh = () => {
@@ -363,8 +421,12 @@ export const Dashboard = ({
   }, [drafts, drawings]);
 
   useEffect(() => {
-    document.title = isSettings ? "Settings" : "My drawings";
-  }, [isSettings]);
+    document.title = isSettings
+      ? "Settings"
+      : isTrash
+      ? "Trash"
+      : "My drawings";
+  }, [isSettings, isTrash]);
 
   const requestSignOut = async () => {
     const ids = await drafts.list().catch(() => []);
@@ -379,13 +441,16 @@ export const Dashboard = ({
   const path = getPath(folders ?? [], folderId);
   const isFolderMissing = !!folders && folderId !== null && !path.length;
   const parentId = isFolderMissing ? null : folderId;
-  const isInFolder = (item: Folder | Drawing) =>
-    getVisibleParentId(folders ?? [], item) === parentId;
+  const isSearching = search.trim() !== "";
+  const isVisible = (item: Folder | Drawing) =>
+    isSearching
+      ? matchesSearch(item.name, search)
+      : getVisibleParentId(folders ?? [], item) === parentId;
   const visibleFolders = (folders ?? [])
-    .filter(isInFolder)
+    .filter(isVisible)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const visibleDrawings = (drawings ?? [])
-    .filter(isInFolder)
+    .filter(isVisible)
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const isLoaded = folders !== null && drawings !== null;
   const isFull = !!drawings && drawings.length >= MAX_DRAWINGS;
@@ -405,22 +470,61 @@ export const Dashboard = ({
     }
   };
 
-  const deleteItem = async ({ type, item }: Item) => {
-    if (type === "drawing") {
-      await closeShared((drawings ?? []).filter(({ id }) => id === item.id));
-      await store.deleteItems({ drawingId: item.id });
-      await drafts.delete(item.id);
+  const getShared = ({ type, item }: Item) =>
+    (type === "drawing"
+      ? [item]
+      : getContents(allFolders ?? [], allDrawings ?? [], item.id).drawings
+    ).filter(({ share }) => share);
+
+  const restoreItem = async ({ type, item }: Item) => {
+    try {
+      const parentId = await store.restore(type, item.id);
+      const [folder] = getPath(folders ?? [], parentId).slice(-1);
+      setMessage({
+        text: `“${item.name}” is back in ${
+          folder ? `“${folder.name}”` : "My drawings"
+        }.`,
+      });
+    } catch (error) {
+      console.error(error);
+      setMessage({
+        text: `“${item.name}” wasn't restored. ${getActionErrorMessage(error)}`,
+      });
+    }
+  };
+
+  const trashItem = async (target: Item) => {
+    const { type, item } = target;
+    await closeShared(getShared(target));
+    await store.trash(type, item.id);
+    setMessage({
+      text: `“${item.name}” is in the trash.`,
+      undo: () => restoreItem(target),
+    });
+  };
+
+  const deleteItem = (target: Item) => {
+    if (getShared(target).length) {
+      setModal({ type: "delete", target });
       return;
     }
-    const folderIds = getDescendantFolderIds(folders ?? [], item.id);
-    folderIds.add(item.id);
-    const deleted = (drawings ?? []).filter(
-      ({ parentId }) => parentId && folderIds.has(parentId),
-    );
-    await closeShared(deleted);
-    await store.deleteItems({ folderIds });
-    await Promise.all(deleted.map(({ id }) => drafts.delete(id)));
+    trashItem(target).catch((error) => {
+      console.error(error);
+      setMessage({
+        text: `“${target.item.name}” wasn't deleted. ${getActionErrorMessage(
+          error,
+        )}`,
+      });
+    });
   };
+
+  const deleteForever = (ids: ReadonlySet<string>) =>
+    store.deleteTrashed(ids, async (deleted) => {
+      await closeShared(deleted);
+      await Promise.all(deleted.map(({ id }) => drafts.delete(id)));
+    });
+
+  useTrashCleanup(trashedItems, deleteForever);
 
   const closeModal = () => setModal(null);
 
@@ -480,10 +584,14 @@ export const Dashboard = ({
             title={`Delete “${modal.target.item.name}”?`}
             confirmLabel="Delete"
             isDanger
-            onConfirm={() => deleteItem(modal.target)}
+            onConfirm={() => trashItem(modal.target)}
             onClose={closeModal}
           >
-            <p>{getDeleteText(modal.target, folders ?? [], drawings ?? [])}</p>
+            <p>
+              {modal.target.type === "drawing"
+                ? "It's shared. Those who have the link won't be able to open it anymore, not even if you restore it from the trash."
+                : "It has shared drawings in it. Those who have their links won't be able to open them anymore, not even if you restore the folder from the trash."}
+            </p>
           </Modal>
         );
       case "signOut":
@@ -508,6 +616,11 @@ export const Dashboard = ({
     }
   };
 
+  const getPlace = (item: Folder | Drawing) =>
+    getPath(folders ?? [], getVisibleParentId(folders ?? [], item)).map(
+      ({ name }) => name,
+    );
+
   const renderItem = (
     target: Item,
     href: string,
@@ -517,12 +630,21 @@ export const Dashboard = ({
     <li key={target.item.id} className="accounts-item">
       <PageLink className="accounts-item__link" href={href}>
         <span className="accounts-item__icon">{icon}</span>
-        <span className="accounts-item__name">{target.item.name}</span>
+        <span className="accounts-item__name">
+          {target.item.name}
+          {isSearching && (
+            <span className="accounts-item__path">
+              {["My drawings", ...getPlace(target.item)].join(" / ")}
+            </span>
+          )}
+        </span>
         <span className="accounts-item__detail">{detail}</span>
       </PageLink>
       <ItemMenu
         name={target.item.name}
-        onSelect={(type) => setModal({ type, target })}
+        onSelect={(type) =>
+          type === "delete" ? deleteItem(target) : setModal({ type, target })
+        }
       />
     </li>
   );
@@ -551,10 +673,25 @@ export const Dashboard = ({
         </p>
       );
     }
+    if (isTrash) {
+      return (
+        <Trash
+          items={trashedItems}
+          folders={allFolders ?? []}
+          drawings={allDrawings ?? []}
+          unsavedIds={unsavedIds}
+          isOnline={isOnline}
+          onRestore={restoreItem}
+          onDelete={deleteForever}
+        />
+      );
+    }
     if (!visibleFolders.length && !visibleDrawings.length) {
       return (
         <p className="accounts-empty">
-          {parentId === null
+          {isSearching
+            ? `No file or folder is called “${search.trim()}”.`
+            : parentId === null
             ? "Nothing here yet. Create a drawing to get started."
             : "This folder is empty."}
         </p>
@@ -600,9 +737,15 @@ export const Dashboard = ({
         <nav aria-label="Main">
           <PageLink
             href={getDashboardURL()}
-            aria-current={isSettings ? undefined : "page"}
+            aria-current={isSettings || isTrash ? undefined : "page"}
           >
             My drawings
+          </PageLink>
+          <PageLink
+            href={TRASH_URL}
+            aria-current={isTrash ? "page" : undefined}
+          >
+            Trash
           </PageLink>
           <PageLink
             href={SETTINGS_URL}
@@ -636,9 +779,18 @@ export const Dashboard = ({
             onThemeChange={onThemeChange}
             onSignOut={requestSignOut}
           />
+        ) : isTrash ? (
+          renderItems()
         ) : (
           <>
             <BrowserDrawingOffer store={store} />
+            {libraryOffer.items && (
+              <LibraryOffer
+                items={libraryOffer.items}
+                onAdd={library.add}
+                onClose={libraryOffer.close}
+              />
+            )}
             {path.length > 0 && (
               <nav className="accounts-path" aria-label="Folder path">
                 <PageLink href={getDashboardURL()}>My drawings</PageLink>
@@ -670,7 +822,9 @@ export const Dashboard = ({
             </div>
             {isFolderMissing && (
               <p className="accounts-hint">
-                That folder doesn't exist anymore. Here are all your drawings.
+                {allFolders?.some(({ id }) => id === folderId)
+                  ? "That folder is in the trash. Here are your other drawings."
+                  : "That folder doesn't exist anymore. Here are all your drawings."}
               </p>
             )}
             {isLoaded && !isOnline && (
@@ -690,10 +844,23 @@ export const Dashboard = ({
                 more inside.
               </p>
             )}
+            {isLoaded && (folders.length > 0 || drawings.length > 0) && (
+              <input
+                ref={searchRef}
+                type="search"
+                className="accounts-input accounts-search"
+                aria-label="Search all files and folders"
+                placeholder="Search all files and folders"
+                autoComplete="off"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            )}
             {renderItems()}
           </>
         )}
       </main>
+      <MessageBar message={message} onClose={() => setMessage(null)} />
       {modal && renderModal(modal)}
     </div>
   );

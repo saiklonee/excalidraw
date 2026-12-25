@@ -206,7 +206,8 @@ const save = (baseRevision: number, json: string, imageIds: string[] = []) => ({
       json: "{}",
       imageIds: [],
     });
-    await store.deleteItems({ drawingId: id });
+    await store.trash("drawing", id);
+    await store.deleteTrashed(new Set([id]));
     const drawing = `users/${uid}/drawings/${id}`;
     for (const path of [
       "chunks",

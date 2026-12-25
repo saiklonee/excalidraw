@@ -48,6 +48,7 @@ import {
 import { Icons, ICONS_SIDEBAR, iconsIcon } from "../icons/IconPanel";
 
 import { isSharingEnabled } from "./config";
+import { LibraryOffer, useLibraryOffer } from "./LibraryOffer";
 import { setLiveAccess } from "./live/connect";
 import { getVersions, revertElements } from "./live/merge";
 import { parseScene, useLive } from "./live/useLive";
@@ -56,10 +57,18 @@ import { SceneSaver } from "./saver";
 import { serializeScene } from "./scene";
 import { ShareModal } from "./ShareModal";
 import { DrawingMissingError } from "./store";
-import { getActionErrorMessage, Modal, NameModal } from "./ui";
+import { TRASH_DAYS } from "./tree";
+import {
+  ErrorText,
+  getActionErrorMessage,
+  Modal,
+  NameModal,
+  useAction,
+} from "./ui";
 
 import type { Drafts } from "./drafts";
 import type { OpenDrawing } from "./saver";
+import type { AccountLibrary } from "./library";
 import type { AccountStore } from "./store";
 import type {
   Backup,
@@ -127,6 +136,7 @@ type EditorProps = {
   | {
       role: "owner";
       drafts: Drafts;
+      library: AccountLibrary;
       onMoved: (id: string) => void;
       isShareDialogOpen: boolean;
     }
@@ -186,6 +196,7 @@ export const Editor = (props: EditorProps) => {
   const [latest, setLatest] = useState<Drawing | null>(null);
   const [handledBackup, setHandledBackup] = useState<number | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
+  const untrash = useAction();
 
   const isLatest = latest?.id === drawing.id;
   const share = isLatest
@@ -421,9 +432,14 @@ export const Editor = (props: EditorProps) => {
 
   useHandleLibrary({
     excalidrawAPI,
-    adapter: LibraryIndexedDBAdapter,
-    migrationAdapter: LibraryLocalStorageMigrationAdapter,
+    ...(props.role === "owner"
+      ? { adapter: props.library }
+      : {
+          adapter: LibraryIndexedDBAdapter,
+          migrationAdapter: LibraryLocalStorageMigrationAdapter,
+        }),
   });
+  const libraryOffer = useLibraryOffer(isOwner ? store.uid : null);
 
   useEffect(() => {
     if (excalidrawAPI && loaded.accountImageIds.length) {
@@ -723,6 +739,7 @@ export const Editor = (props: EditorProps) => {
     ? getEditURL(drawing.id)
     : getSharedURL(store.uid, drawing.id);
   const backup = isOwner && isLatest ? latest.backup : null;
+  const isTrashed = isOwner && isLatest && latest.trashedAt !== null;
   const shownBackup = backup?.revision !== handledBackup ? backup : null;
 
   return (
@@ -893,8 +910,42 @@ export const Editor = (props: EditorProps) => {
         status.type === "offline" ||
         live.isUnavailable ||
         notice ||
+        isTrashed ||
+        libraryOffer.items ||
         shownBackup) && (
         <div className="accounts-editor__notices">
+          {isTrashed && (
+            <div className="accounts-notice" role="status">
+              <p>
+                This drawing was put in the trash, where it's deleted after{" "}
+                {TRASH_DAYS} days.
+              </p>
+              <button
+                type="button"
+                className="accounts-button"
+                disabled={untrash.isBusy}
+                onClick={() =>
+                  untrash.run(() => store.restore("drawing", drawing.id))
+                }
+              >
+                Restore
+              </button>
+              <ErrorText>{untrash.error}</ErrorText>
+            </div>
+          )}
+          {libraryOffer.items && excalidrawAPI && (
+            <LibraryOffer
+              items={libraryOffer.items}
+              // the editor shows them, and saves them as other changes
+              onAdd={(libraryItems) =>
+                excalidrawAPI.updateLibrary({ libraryItems, merge: true })
+              }
+              onClose={() => {
+                libraryOffer.close();
+                focusEditor();
+              }}
+            />
+          )}
           {shownBackup && (
             <div className="accounts-notice" role="status">
               <p>{shownBackup.appName} changed this drawing.</p>

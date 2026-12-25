@@ -14,6 +14,7 @@ import { Dashboard } from "./Dashboard";
 import { createDrafts } from "./drafts";
 import { EditorPage } from "./EditorPage";
 import { db, signOutUser, watchUser } from "./firebaseAccounts";
+import { createAccountLibrary } from "./library";
 import { PrivacyPage } from "./PrivacyPage";
 import { getDashboardURL, getEditURL, navigate, useRoute } from "./router";
 import { SharedPage } from "./SharedPage";
@@ -45,6 +46,14 @@ const SignedInPages = ({
   const route = useRoute();
   const store = useMemo(() => createStore(db, user.uid), [user.uid]);
   const drafts = useMemo(() => createDrafts(user.uid), [user.uid]);
+  const library = useMemo(() => createAccountLibrary(store), [store]);
+  useEffect(() => {
+    const retry = () => {
+      library.retry().catch(console.error);
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [library]);
 
   const [displayName, setDisplayName] = useState(
     user.displayName ?? user.email ?? "",
@@ -80,6 +89,7 @@ const SignedInPages = ({
         key={openedIds.get(route.drawingId) ?? route.drawingId}
         store={store}
         drafts={drafts}
+        library={library}
         initialDrawingId={route.drawingId}
         onMoved={onDrawingMoved}
         memberName={displayName || "Owner"}
@@ -100,8 +110,10 @@ const SignedInPages = ({
       user={user}
       store={store}
       drafts={drafts}
+      library={library}
       folderId={route.folderId}
       isSettings={route.isSettings}
+      isTrash={route.isTrash}
       displayName={displayName}
       onDisplayNameChange={async (name) => {
         await store.setDisplayName(name);

@@ -10,6 +10,8 @@ export type Folder = {
   parentId: ParentId;
   /** ms since epoch */
   updatedAt: number;
+  /** When it was put in the trash. What's in it isn't marked. */
+  trashedAt: number | null;
 };
 
 export type Drawing = {
@@ -19,6 +21,8 @@ export type Drawing = {
   /** goes up with each save, so that a save from an older copy is noticed */
   revision: number;
   updatedAt: number;
+  /** when it was put in the trash */
+  trashedAt: number | null;
   /** images the drawing uses */
   imageIds: string[];
   /** what made the latest revision, see `LIVE_SAVE_ID_PREFIX` */
