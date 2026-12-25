@@ -48,18 +48,18 @@ For the whiteboard, keeping separate live rooms next to shared drawings was cons
 
 - Realtime Database, under `live/{uid}/{drawingId}`:
   - `access`: `'view'` or `'edit'`. Only the owner can write it. It repeats `share`, as these rules can't read Firestore.
-  - `members/{memberId}`: name and color. Removed when the connection drops.
+  - `members/{memberId}`: name, and whether they can edit. Removed when the connection drops.
   - `pointers/{memberId}`: the latest position and selection, replaced each time.
-  - `changes/{memberId}/{n}`: changed elements. Each sender removes its own after a short time, and the database does when the connection drops.
-- Reading takes `access` to be set, or being the owner. Writing `changes` and `pointers` takes `'edit'`, or being the owner. Rules limit the sizes.
+  - `elements/{elementId}`: the latest version of each element that isn't in the saved drawing yet. The rules refuse an older version than what's there.
+- Reading takes `access` to be set, or being the owner. Writing `elements` and `pointers` takes `'edit'`, or being the owner. Rules limit the sizes.
 - Received elements go through `restoreElements` and `reconcileElements`, like in Excalidraw's own collaboration. Nothing from `collab/` that depends on Socket.IO is reused.
 - Turning sharing off removes `live/{uid}/{drawingId}` first and `share` second. If either fails, the dialog says that sharing is still on.
 
 ### Saving
 
-- While others are there, one member with edit access saves for all, at most every 10 seconds and when the last one leaves. If that member goes, another takes over.
+- While others are there, one member with edit access saves for all, at most every 10 seconds and when leaving. What it saved is then removed from `elements`. If that member goes, or doesn't save within 30 seconds, another takes over.
 - When a save finds a newer revision, a shared drawing merges the two and saves again. It doesn't make a "copy from this device".
-- Someone who joins loads the saved drawing, then asks the members for what isn't saved yet.
+- Someone who joins loads the saved drawing and what's in `elements`. So changes also survive everyone closing the tab at once.
 - Guests don't get drafts in their browser.
 
 ### Whiteboard
