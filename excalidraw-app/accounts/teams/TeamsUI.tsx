@@ -72,7 +72,7 @@ const InviteLink = ({
   const replace = (role: InvitedRole) =>
     run(async () => {
       await teamStore.replaceInvite(team, role);
-      setWasReplaced(true);
+      setWasReplaced(!!invite);
     });
 
   return (
