@@ -219,12 +219,12 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       Sitemap({
-        hostname: "https://excalidraw.com",
+        hostname: envVars.VITE_APP_SITE_URL,
         outDir: "build",
         exclude: ["/404"],
         changefreq: "monthly",
-        // its static in public folder
-        generateRobotsTxt: false,
+        // robots.txt points to the sitemap by its full address
+        generateRobotsTxt: true,
       }),
       woff2BrowserPlugin(),
       lazyChunksPlugin(

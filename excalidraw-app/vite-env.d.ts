@@ -44,6 +44,9 @@ interface ImportMetaEnv {
 
   VITE_APP_PLUS_APP: string;
 
+  // address of this site, without a slash at the end
+  VITE_APP_SITE_URL: string;
+
   VITE_APP_GIT_SHA: string;
 
   MODE: string;

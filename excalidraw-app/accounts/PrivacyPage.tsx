@@ -38,8 +38,7 @@ export const PrivacyPage = () => (
     <h2>Other services</h2>
     <p>
       Live collaboration, shareable links, AI features and the library browser
-      send what you use them for to servers run by the Excalidraw project. Page
-      visits are counted with Simple Analytics.
+      send what you use them for to servers run by the Excalidraw project.
     </p>
 
     {CONTACT_EMAIL && (
