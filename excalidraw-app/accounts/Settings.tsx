@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { languages } from "@excalidraw/excalidraw/i18n";
 import { THEME } from "@excalidraw/excalidraw";
@@ -24,11 +24,41 @@ import type { AccountStore } from "./store";
 import type { Team } from "./teams/teamData";
 import type { TeamStore } from "./teams/teamStore";
 
-const THEMES: { value: Theme | "system"; label: string }[] = [
+export type AppTheme = Theme | "system";
+
+const THEMES: { value: AppTheme; label: string }[] = [
   { value: THEME.LIGHT, label: "Light" },
   { value: THEME.DARK, label: "Dark" },
   { value: "system", label: "Same as device" },
 ];
+
+export const ThemeChoice = ({
+  theme,
+  onChange,
+}: {
+  theme: AppTheme;
+  onChange: (theme: AppTheme) => void;
+}) => {
+  const id = useId();
+  return (
+    <fieldset className="accounts-themes">
+      <legend className="accounts-label">Theme</legend>
+      <div>
+        {THEMES.map(({ value, label }) => (
+          <label key={value}>
+            <input
+              type="radio"
+              name={id}
+              checked={theme === value}
+              onChange={() => onChange(value)}
+            />
+            <span>{label}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+};
 
 export const Settings = ({
   user,
@@ -49,8 +79,8 @@ export const Settings = ({
   drafts: Drafts;
   displayName: string;
   onDisplayNameChange: (displayName: string) => Promise<void>;
-  theme: Theme | "system";
-  onThemeChange: (theme: Theme | "system") => void;
+  theme: AppTheme;
+  onThemeChange: (theme: AppTheme) => void;
   onSignOut: () => void;
 }) => {
   const [name, setName] = useState(displayName);
@@ -120,20 +150,7 @@ export const Settings = ({
 
       <div className="accounts-settings__section">
         <h2>Appearance</h2>
-        <fieldset className="accounts-settings__themes">
-          <legend className="accounts-label">Theme</legend>
-          {THEMES.map(({ value, label }) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name="theme"
-                checked={theme === value}
-                onChange={() => onThemeChange(value)}
-              />
-              {label}
-            </label>
-          ))}
-        </fieldset>
+        <ThemeChoice theme={theme} onChange={onThemeChange} />
         <label className="accounts-label" htmlFor="accounts-language">
           Editor language
         </label>

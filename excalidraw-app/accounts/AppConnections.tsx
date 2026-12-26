@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { ErrorText, Modal } from "./ui";
+import { ErrorText, Modal, PlaceholderRows } from "./ui";
 
 import type { AccountStore } from "./store";
 import type { Team } from "./teams/teamData";
@@ -20,17 +20,17 @@ export const AppConnections = ({
   const address = `${window.location.origin}/mcp`;
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [hasFailed, setHasFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [isCopied, setIsCopied] = useState(false);
   const [disconnecting, setDisconnecting] = useState<Connection | null>(null);
 
-  useEffect(
-    () =>
-      store.watchConnections(setConnections, (error) => {
-        console.error(error);
-        setHasFailed(true);
-      }),
-    [store],
-  );
+  useEffect(() => {
+    setHasFailed(false);
+    return store.watchConnections(setConnections, (error) => {
+      console.error(error);
+      setHasFailed(true);
+    });
+  }, [store, attempt]);
 
   return (
     <div className="accounts-settings__section">
@@ -94,39 +94,50 @@ export const AppConnections = ({
 
       <h3>Connected apps</h3>
       {hasFailed ? (
-        <ErrorText>
-          The list couldn't be loaded. Reload the page to try again.
-        </ErrorText>
+        <>
+          <ErrorText>The connected apps couldn't be loaded.</ErrorText>
+          <button
+            type="button"
+            className="accounts-button"
+            onClick={() => setAttempt(attempt + 1)}
+          >
+            Try again
+          </button>
+        </>
+      ) : !connections ? (
+        <PlaceholderRows count={1} />
       ) : (
-        connections && (
-          <ul className="accounts-connections">
-            {connections
-              .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
-              .map((connection) => (
-                <li key={connection.id}>
-                  <div>
-                    <strong>{connection.name}</strong>
-                    <span className="accounts-hint">
-                      {connection.host} · last used{" "}
-                      {formatDate(connection.lastUsedAt)}
-                      {teams
-                        .filter(({ id }) => connection.teamIds.includes(id))
-                        .map(({ name }) => ` · also uses “${name}”`)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="accounts-button"
-                    aria-label={`Disconnect ${connection.name}`}
-                    onClick={() => setDisconnecting(connection)}
-                  >
-                    Disconnect
-                  </button>
-                </li>
-              ))}
-            {!connections.length && <li>None yet</li>}
-          </ul>
-        )
+        <ul className="accounts-connections">
+          {connections
+            .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+            .map((connection) => (
+              <li key={connection.id}>
+                <div>
+                  <strong>{connection.name}</strong>
+                  <span className="accounts-hint">
+                    From {connection.host}, last used{" "}
+                    {formatDate(connection.lastUsedAt)}
+                    {teams
+                      .filter(({ id }) => connection.teamIds.includes(id))
+                      .map(({ name }) => `, also uses “${name}”`)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="accounts-button"
+                  aria-label={`Disconnect ${connection.name}`}
+                  onClick={() => setDisconnecting(connection)}
+                >
+                  Disconnect
+                </button>
+              </li>
+            ))}
+          {!connections.length && (
+            <li className="accounts-hint">
+              None yet. Apps show up here once you connect them.
+            </li>
+          )}
+        </ul>
       )}
 
       {disconnecting && (

@@ -1,13 +1,17 @@
 import { copyTextToSystemClipboard } from "@excalidraw/excalidraw/clipboard";
-import { useEffect, useState } from "react";
+import { PlusIcon, usersIcon } from "@excalidraw/excalidraw/components/icons";
+import { Fragment, useEffect, useId, useState } from "react";
 
 import { getDashboardURL, getJoinURL, getTrashURL, navigate } from "../router";
 import {
+  Avatar,
+  Avatars,
   Dialog,
   ErrorText,
   Modal,
   NameModal,
   PageLink,
+  PlaceholderRows,
   useAction,
 } from "../ui";
 
@@ -156,10 +160,12 @@ const MembersModal = ({
   const [members, setMembers] = useState<TeamMember[] | null>(null);
   const [invites, setInvites] = useState<Invite[] | null>(null);
   const [hasFailed, setHasFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [removing, setRemoving] = useState<TeamMember | null>(null);
   const { isBusy, error, run } = useAction();
 
   useEffect(() => {
+    setHasFailed(false);
     const onError = (error: Error) => {
       console.error(error);
       setHasFailed(true);
@@ -169,7 +175,7 @@ const MembersModal = ({
       teamStore.watchInvites(team.id, setInvites, onError),
     ];
     return () => stops.forEach((stop) => stop());
-  }, [teamStore, team.id]);
+  }, [teamStore, team.id, attempt]);
 
   if (removing) {
     return (
@@ -195,11 +201,20 @@ const MembersModal = ({
       onClose={onClose}
     >
       {hasFailed ? (
-        <ErrorText>
-          The members couldn't be loaded. Reload the page to try again.
-        </ErrorText>
+        <>
+          <ErrorText>The members couldn't be loaded.</ErrorText>
+          <button
+            type="button"
+            className="accounts-button"
+            onClick={() => setAttempt(attempt + 1)}
+          >
+            Try again
+          </button>
+        </>
       ) : !members || !invites ? (
-        <p role="status">Loading…</p>
+        <div role="status" aria-label="Loading the members">
+          <PlaceholderRows count={2} />
+        </div>
       ) : (
         <>
           <ul className="accounts-connections">
@@ -207,6 +222,7 @@ const MembersModal = ({
               .sort((a, b) => a.joinedAt - b.joinedAt)
               .map((member) => (
                 <li key={member.id}>
+                  <Avatar name={member.name} />
                   <div className="accounts-team__member">
                     <strong>{member.name}</strong>
                     <span className="accounts-hint">{member.email}</span>
@@ -259,6 +275,30 @@ const MembersModal = ({
   );
 };
 
+/** Only the owner can list who's in the team. */
+export const TeamAvatars = ({
+  team,
+  teamStore,
+}: {
+  team: Team;
+  teamStore: TeamStore;
+}) => {
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  useEffect(
+    () => teamStore.watchMembers(team.id, setMembers, console.error),
+    [teamStore, team.id],
+  );
+  return (
+    members.length > 0 && (
+      <Avatars
+        names={[...members]
+          .sort((a, b) => a.joinedAt - b.joinedAt)
+          .map(({ name }) => name)}
+      />
+    )
+  );
+};
+
 const ROLE_TEXTS: Record<Team["role"], string> = {
   owner: "You own this team.",
   editor: "You're an editor in this team.",
@@ -300,21 +340,28 @@ export const TeamBar = ({
       <p>{ROLE_TEXTS[team.role]}</p>
       {team.role === "owner" && renderButton("Members", "members")}
       {canWriteIn(team) && (
-        <PageLink className="accounts-button" href={getTrashURL(team.id)}>
+        <PageLink
+          className="accounts-button accounts-button--ghost"
+          href={getTrashURL(team.id)}
+        >
           Team trash
         </PageLink>
       )}
       {team.role === "owner" ? (
         <>
-          {renderButton("Rename team", "rename")}
+          {renderButton("Rename team", "rename", "accounts-button--ghost")}
           {renderButton(
             "Delete team",
             "delete",
-            "accounts-button--quiet-danger",
+            "accounts-button--ghost accounts-button--quiet-danger",
           )}
         </>
       ) : (
-        renderButton("Leave team", "leave", "accounts-button--quiet-danger")
+        renderButton(
+          "Leave team",
+          "leave",
+          "accounts-button--ghost accounts-button--quiet-danger",
+        )
       )}
 
       {modal === "members" && (
@@ -371,35 +418,47 @@ export const TeamBar = ({
 export const TeamsNav = ({
   teams,
   currentId,
+  isCurrentPage,
   isOnline,
   onCreate,
+  children,
 }: {
   teams: readonly Team[];
   currentId: string | null;
+  /** whether the page is the team's, and not something in it */
+  isCurrentPage: boolean;
   isOnline: boolean;
   /** returns its id */
   onCreate: (name: string) => Promise<string>;
+  /** what goes below the current one */
+  children: React.ReactNode;
 }) => {
   const [isCreating, setIsCreating] = useState(false);
+  const id = useId();
   return (
-    <nav className="accounts-teams" aria-label="Teams">
-      <span>Teams</span>
+    <nav aria-labelledby={id}>
+      <h2 id={id}>Teams</h2>
       {teams.map(({ id, name }) => (
-        <PageLink
-          key={id}
-          href={getDashboardURL(null, id)}
-          aria-current={id === currentId ? "page" : undefined}
-        >
-          {name}
-        </PageLink>
+        <Fragment key={id}>
+          <PageLink
+            href={getDashboardURL(null, id)}
+            aria-current={
+              id === currentId ? (isCurrentPage ? "page" : "true") : undefined
+            }
+          >
+            {usersIcon}
+            <span>{name}</span>
+          </PageLink>
+          {id === currentId && children}
+        </Fragment>
       ))}
       <button
         type="button"
-        className="accounts-teams__new"
         disabled={!isOnline}
         onClick={() => setIsCreating(true)}
       >
-        New team
+        {PlusIcon}
+        <span>New team</span>
       </button>
       {isCreating && (
         <NameModal

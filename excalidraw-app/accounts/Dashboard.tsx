@@ -1,23 +1,24 @@
+import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { DotsHorizontalIcon } from "@excalidraw/excalidraw/components/icons";
+import {
+  CloseIcon,
+  DotsHorizontalIcon,
+  HamburgerMenuIcon,
+  LinkIcon,
+  messageCircleIcon,
+  save as saveIcon,
+  searchIcon,
+} from "@excalidraw/excalidraw/components/icons";
 
-import type { Theme } from "@excalidraw/element/types";
-
-import { isSharingEnabled, WHITEBOARD_URL } from "./config";
+import { isSharingEnabled } from "./config";
 import { createCommentStore } from "./comments/commentStore";
 import { db, signOutUser } from "./firebaseAccounts";
 import { removeLive, setLiveAccess } from "./live/connect";
-import { DrawingIcon, FolderIcon, formatTime, pluralize } from "./items";
+import { DrawingIcon, FolderIcon, formatTime, pluralize, Sheet } from "./items";
 import { LibraryOffer, useLibraryOffer } from "./LibraryOffer";
 import { MoveModal } from "./MoveModal";
-import {
-  getDashboardURL,
-  getEditURL,
-  getTrashURL,
-  navigate,
-  SETTINGS_URL,
-} from "./router";
+import { getDashboardURL, getEditURL, navigate } from "./router";
 import {
   addBrowserDrawing,
   EMPTY_SCENE,
@@ -27,10 +28,11 @@ import {
 } from "./scene";
 import { matchesSearch } from "./search";
 import { Settings } from "./Settings";
+import { Sidebar } from "./Sidebar";
 import { createStore } from "./store";
 import { moveDrawing } from "./teams/moveDrawing";
 import { canWriteIn } from "./teams/teamData";
-import { TeamBar, TeamsNav } from "./teams/TeamsUI";
+import { TeamAvatars, TeamBar } from "./teams/TeamsUI";
 import { getTrashedItems, Trash, useTrashCleanup } from "./Trash";
 import {
   getContents,
@@ -42,11 +44,15 @@ import {
   MAX_FOLDER_DEPTH,
 } from "./tree";
 import {
+  Chip,
+  EmptyState,
   ErrorText,
   getActionErrorMessage,
+  Menu,
   Modal,
   NameModal,
   PageLink,
+  PlaceholderRows,
   useAction,
 } from "./ui";
 
@@ -55,6 +61,7 @@ import type { User } from "./firebaseAccounts";
 import type { Item } from "./items";
 import type { AccountLibrary } from "./library";
 import type { MovePlace } from "./MoveModal";
+import type { AppTheme } from "./Settings";
 import type { AccountStore } from "./store";
 import type { Team } from "./teams/teamData";
 import type { TeamStore } from "./teams/teamStore";
@@ -64,6 +71,12 @@ import type { Drawing, Folder, ParentId } from "./types";
 const DRAFTS_REFRESH_DELAY = 2000;
 /** how long a message stays */
 const MESSAGE_DURATION = 10_000;
+
+/** how many of the latest drawings are shown as sheets */
+const LATEST_COUNT = 3;
+
+/** a bit longer than it takes to draw itself in */
+const NEW_DURATION = 1000;
 
 const ACCOUNT_NAME = "My drawings";
 const NO_ITEMS: readonly Item[] = [];
@@ -85,76 +98,29 @@ const ItemMenu = ({
 }: {
   name: string;
   onSelect: (type: typeof ITEM_ACTIONS[number]["type"]) => void;
-}) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) {
-      return;
+}) => (
+  <Menu
+    buttonClassName="accounts-icon-button"
+    label={`Actions for ${name}`}
+    button={DotsHorizontalIcon}
+  >
+    {(close) =>
+      ITEM_ACTIONS.map(({ type, label }) => (
+        <button
+          key={type}
+          type="button"
+          className={type === "delete" ? "accounts-menu__danger" : undefined}
+          onClick={() => {
+            close();
+            onSelect(type);
+          }}
+        >
+          {label}
+        </button>
+      ))
     }
-    const onPointerDown = (event: PointerEvent) => {
-      if (!ref.current?.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [isOpen]);
-
-  return (
-    // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div
-      ref={ref}
-      className="accounts-item__menu"
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && isOpen) {
-          setIsOpen(false);
-          buttonRef.current?.focus();
-        }
-      }}
-      onBlur={(event) => {
-        if (
-          event.relatedTarget &&
-          !event.currentTarget.contains(event.relatedTarget)
-        ) {
-          setIsOpen(false);
-        }
-      }}
-    >
-      <button
-        ref={buttonRef}
-        type="button"
-        className="accounts-icon-button"
-        aria-label={`Actions for ${name}`}
-        aria-expanded={isOpen}
-        onClick={() => setIsOpen(!isOpen)}
-      >
-        {DotsHorizontalIcon}
-      </button>
-      {isOpen && (
-        <div className="accounts-menu">
-          {ITEM_ACTIONS.map(({ type, label }) => (
-            <button
-              key={type}
-              type="button"
-              className={
-                type === "delete" ? "accounts-menu__danger" : undefined
-              }
-              onClick={() => {
-                setIsOpen(false);
-                onSelect(type);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
+  </Menu>
+);
 
 /** All folders and drawings, `null` until they're there. */
 const useItems = (store: AccountStore) => {
@@ -279,26 +245,80 @@ const MessageBar = ({
   );
 };
 
-/** `/` goes to the search box, unless something's being typed. */
-const useSearchShortcut = (ref: React.RefObject<HTMLInputElement | null>) => {
+/** Ctrl or Cmd with K, or `/` unless something's being typed. */
+const useSearchShortcut = (onSearch: () => void) => {
+  const onSearchRef = useRef(onSearch);
+  onSearchRef.current = onSearch;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
+      const hasModifier = event.ctrlKey || event.metaKey;
       if (
-        event.key === "/" &&
-        !event.ctrlKey &&
-        !event.metaKey &&
         !event.altKey &&
-        !target.closest("input, textarea, select, dialog") &&
-        ref.current
+        !target.closest("dialog") &&
+        (hasModifier
+          ? event.key.toLowerCase() === "k" && !event.shiftKey
+          : event.key === "/" && !target.closest("input, textarea, select"))
       ) {
         event.preventDefault();
-        ref.current.focus();
+        onSearchRef.current();
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [ref]);
+  }, []);
+};
+
+/** Tells what was just added to the list, which then draws itself in. */
+const useIsNew = (items: readonly { id: string }[] | null) => {
+  const [knownIds, setKnownIds] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (items) {
+      const timeout = setTimeout(
+        () => setKnownIds(new Set(items.map(({ id }) => id))),
+        NEW_DURATION,
+      );
+      return () => clearTimeout(timeout);
+    }
+  }, [items]);
+  return (id: string) => !!knownIds && !knownIds.has(id);
+};
+
+/** On small screens the sidebar slides in, over the rest. */
+const useSlideInMenu = (page: string) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [shownPage, setShownPage] = useState(page);
+  const menuRef = useRef<HTMLElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  if (page !== shownPage) {
+    setShownPage(page);
+    setIsOpen(false);
+  }
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    menuRef.current?.querySelector("a")?.focus();
+    const largeScreen = window.matchMedia("(min-width: 48.0625rem)");
+    const close = () => setIsOpen(false);
+    largeScreen.addEventListener("change", close);
+    return () => largeScreen.removeEventListener("change", close);
+  }, [isOpen]);
+
+  return {
+    isOpen,
+    open: () => setIsOpen(true),
+    dismiss: () => setIsOpen(false),
+    /** and puts the focus back on the button */
+    close: () => {
+      setIsOpen(false);
+      // it can be focused only once the page isn't inert anymore
+      requestAnimationFrame(() => buttonRef.current?.focus());
+    },
+    menuRef,
+    buttonRef,
+  };
 };
 
 const useIsOnline = () => {
@@ -399,8 +419,8 @@ export const Dashboard = ({
   isTrash: boolean;
   displayName: string;
   onDisplayNameChange: (displayName: string) => Promise<void>;
-  theme: Theme | "system";
-  onThemeChange: (theme: Theme | "system") => void;
+  theme: AppTheme;
+  onThemeChange: (theme: AppTheme) => void;
 }) => {
   const {
     folders: allFolders,
@@ -428,11 +448,13 @@ export const Dashboard = ({
   const [modal, setModal] = useState<OpenModal | null>(null);
   const [unsavedIds, setUnsavedIds] = useState<string[]>([]);
   const [message, setMessage] = useState<Message | null>(null);
-  const [search, setSearch] = useState("");
+  /** what's searched for, `null` unless the search is open */
+  const [search, setSearch] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  /** what had the focus before */
+  const searchOpenerRef = useRef<HTMLElement | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const libraryOffer = useLibraryOffer(accountStore.id);
-
-  useSearchShortcut(searchRef);
 
   const isTrash = isTrashView && canWrite;
   const page = isSettings ? "settings" : isTrash ? "trash" : `in ${folderId}`;
@@ -440,9 +462,37 @@ export const Dashboard = ({
   if (page !== shownPage) {
     // these were for the previous page
     setShownPage(page);
-    setSearch("");
+    setSearch(null);
     setMessage(null);
   }
+  const menu = useSlideInMenu(page);
+  const isNewFolder = useIsNew(allFolders);
+  const isNewDrawing = useIsNew(allDrawings);
+
+  const openSearch = () => {
+    if (search === null) {
+      searchOpenerRef.current = menu.isOpen
+        ? menu.buttonRef.current
+        : (document.activeElement as HTMLElement | null);
+      setSearch("");
+    }
+    menu.dismiss();
+    // if it's open already
+    searchRef.current?.focus();
+  };
+  const closeSearch = () => {
+    setSearch(null);
+    // what was in the list isn't there anymore
+    const opener = searchOpenerRef.current?.isConnected
+      ? searchOpenerRef.current
+      : panelRef.current;
+    opener?.focus();
+  };
+  useSearchShortcut(openSearch);
+
+  useEffect(() => {
+    panelRef.current?.scrollTo(0, 0);
+  }, [page]);
 
   useEffect(() => {
     const refresh = () => {
@@ -469,17 +519,26 @@ export const Dashboard = ({
   const path = getPath(folders ?? [], folderId);
   const isFolderMissing = !!folders && folderId !== null && !path.length;
   const parentId = isFolderMissing ? null : folderId;
-  const isSearching = search.trim() !== "";
+  const query = search?.trim() ?? "";
+  const isSearching = query !== "";
   const isVisible = (item: Folder | Drawing) =>
     isSearching
-      ? matchesSearch(item.name, search)
+      ? matchesSearch(item.name, query)
       : getVisibleParentId(folders ?? [], item) === parentId;
-  const visibleFolders = (folders ?? [])
-    .filter(isVisible)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const visibleDrawings = (drawings ?? [])
-    .filter(isVisible)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const sortedFolders = [...(folders ?? [])].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true }),
+  );
+  const latestDrawings = [...(drawings ?? [])].sort(
+    (a, b) => b.updatedAt - a.updatedAt,
+  );
+  const visibleFolders = sortedFolders.filter(isVisible);
+  const visibleDrawings = latestDrawings.filter(isVisible);
+  // else it would only repeat the list
+  const hasLatest =
+    parentId === null &&
+    latestDrawings.length > 0 &&
+    (sortedFolders.length > 0 || latestDrawings.length > LATEST_COUNT);
+  const isEmpty = !visibleFolders.length && !visibleDrawings.length;
   const isLoaded = folders !== null && drawings !== null;
   const isFull = !!drawings && drawings.length >= MAX_DRAWINGS;
   const isTooDeep = getDepth(folders ?? [], parentId) >= MAX_FOLDER_DEPTH;
@@ -690,13 +749,81 @@ export const Dashboard = ({
       ({ name }) => name,
     );
 
+  const renderChips = (drawing: Drawing) => {
+    const newComments = getNewComments(drawing);
+    return (
+      <>
+        {unsavedIds.includes(drawing.id) && (
+          <Chip type="unsaved" icon={saveIcon}>
+            Not saved yet
+          </Chip>
+        )}
+        {newComments > 0 && (
+          <Chip type="new" icon={messageCircleIcon}>
+            {pluralize(newComments, "new comment")}
+          </Chip>
+        )}
+        {drawing.share && (
+          <Chip type="shared" icon={LinkIcon}>
+            Shared
+          </Chip>
+        )}
+      </>
+    );
+  };
+
+  const renderTime = ({ updatedAt }: Drawing) => (
+    <time dateTime={new Date(updatedAt).toISOString()}>
+      {formatTime(updatedAt)}
+    </time>
+  );
+
+  const renderLatest = () => (
+    <section className="accounts-section">
+      <h2>Pick up where you left off</h2>
+      <ul className="accounts-latest">
+        {isLoaded
+          ? latestDrawings.slice(0, LATEST_COUNT).map((drawing) => {
+              const [folder] = getPlace(drawing).slice(-1);
+              return (
+                <li
+                  key={drawing.id}
+                  className={isNewDrawing(drawing.id) ? "accounts-new" : ""}
+                >
+                  <PageLink href={getEditURL(drawing.id, teamId)}>
+                    <Sheet id={drawing.id} />
+                    <strong>{drawing.name}</strong>
+                    <span className="accounts-latest__detail">
+                      <span>
+                        {renderTime(drawing)}
+                        {folder && ` in ${folder}`}
+                      </span>
+                      {renderChips(drawing)}
+                    </span>
+                  </PageLink>
+                </li>
+              );
+            })
+          : Array.from({ length: LATEST_COUNT }, (_, index) => (
+              <li key={index} aria-hidden="true">
+                <span className="accounts-placeholder" />
+              </li>
+            ))}
+      </ul>
+    </section>
+  );
+
   const renderItem = (
     target: Item,
     href: string,
     icon: React.ReactNode,
     detail: React.ReactNode,
+    isNew: boolean,
   ) => (
-    <li key={target.item.id} className="accounts-item">
+    <li
+      key={target.item.id}
+      className={clsx("accounts-item", { "accounts-new": isNew })}
+    >
       <PageLink className="accounts-item__link" href={href}>
         <span className="accounts-item__icon">{icon}</span>
         <span className="accounts-item__name">
@@ -720,32 +847,252 @@ export const Dashboard = ({
     </li>
   );
 
-  const renderItems = () => {
+  const newDrawingButton = canWrite && (
+    <button
+      type="button"
+      className="accounts-button accounts-button--primary accounts-button--large"
+      disabled={!isLoaded || !isOnline || isFull}
+      onClick={() => setModal({ type: "newDrawing" })}
+    >
+      New drawing
+    </button>
+  );
+
+  const renderEmpty = () => {
+    if (isSearching) {
+      return (
+        <EmptyState
+          art={<Sheet id={query} />}
+          text={`No file or folder is called “${query}”.`}
+        >
+          <button
+            type="button"
+            className="accounts-button"
+            onClick={() => {
+              setSearch("");
+              searchRef.current?.focus();
+            }}
+          >
+            Clear search
+          </button>
+        </EmptyState>
+      );
+    }
+    return parentId === null ? (
+      <EmptyState
+        art={<Sheet id={placeName} />}
+        text={
+          canWrite
+            ? "Nothing here yet. Create a drawing to get started."
+            : "Nothing here yet. The team's editors can add drawings."
+        }
+      >
+        {newDrawingButton}
+      </EmptyState>
+    ) : (
+      <EmptyState
+        art={<FolderIcon count={0} />}
+        text={
+          canWrite
+            ? "This folder is empty. Create a drawing in it, or move one here."
+            : "This folder is empty."
+        }
+      >
+        {newDrawingButton}
+      </EmptyState>
+    );
+  };
+
+  const renderRows = () => (
+    <ul className="accounts-items">
+      {visibleFolders.map((folder) => {
+        const count = [...(folders ?? []), ...(drawings ?? [])].filter(
+          (item) => getVisibleParentId(folders ?? [], item) === folder.id,
+        ).length;
+        return renderItem(
+          { type: "folder", item: folder },
+          getDashboardURL(folder.id, teamId),
+          <FolderIcon count={count} />,
+          pluralize(count, "item"),
+          isNewFolder(folder.id),
+        );
+      })}
+      {visibleDrawings.map((drawing) =>
+        renderItem(
+          { type: "drawing", item: drawing },
+          getEditURL(drawing.id, teamId),
+          <DrawingIcon id={drawing.id} />,
+          <>
+            {renderChips(drawing)}
+            {renderTime(drawing)}
+          </>,
+          isNewDrawing(drawing.id),
+        ),
+      )}
+    </ul>
+  );
+
+  const renderSearch = () => (
+    <>
+      <h1 className="accounts-hidden">Search</h1>
+      <div className="accounts-search">
+        {searchIcon}
+        <input
+          ref={searchRef}
+          type="search"
+          className="accounts-input"
+          aria-label="Search all files and folders"
+          placeholder={`Search in ${placeName}`}
+          autoComplete="off"
+          // eslint-disable-next-line jsx-a11y/no-autofocus
+          autoFocus
+          value={search ?? ""}
+          onChange={(event) => setSearch(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeSearch();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="accounts-icon-button"
+          aria-label="Close search"
+          onClick={closeSearch}
+        >
+          {CloseIcon}
+        </button>
+      </div>
+      {!isSearching ? (
+        <p className="accounts-hint">
+          Type part of a name. This looks through every folder in {placeName}.
+        </p>
+      ) : isEmpty ? (
+        renderEmpty()
+      ) : (
+        renderRows()
+      )}
+    </>
+  );
+
+  /** Why there's nothing to show, or `null` if there is. */
+  const renderStatus = () => {
     if (error) {
       return (
-        <div className="accounts-empty" role="alert">
-          <p>
-            {error.code === "resource-exhausted"
+        <EmptyState
+          role="alert"
+          art={<Sheet id="oops" />}
+          text={
+            error.code === "resource-exhausted"
               ? "This site has reached its limit for today. Your drawings are safe and will be back tomorrow."
-              : "Couldn't load your drawings."}
-          </p>
+              : "Couldn't load your drawings. They're safe in your account."
+          }
+        >
           <button type="button" className="accounts-button" onClick={retry}>
             Try again
           </button>
-        </div>
+        </EmptyState>
       );
     }
-    if (!isLoaded) {
+    if (isLoaded) {
+      return null;
+    }
+    if (!isOnline) {
       return (
-        <p className="accounts-empty" role="status">
-          {isOnline
-            ? "Loading your drawings…"
-            : "You're offline. Your drawings will show up once you're connected."}
+        <EmptyState
+          role="status"
+          art={<Sheet id="offline" />}
+          text="You're offline. Your drawings will show up once you're connected."
+        />
+      );
+    }
+    return (
+      <div className="accounts-loading" role="status">
+        <span className="accounts-hidden">Loading your drawings…</span>
+        {parentId === null && !isTrash && renderLatest()}
+        <section className="accounts-section">
+          {parentId === null && !isTrash && <h2>Folders and drawings</h2>}
+          <PlaceholderRows count={5} />
+        </section>
+      </div>
+    );
+  };
+
+  const renderPlace = () => (
+    <>
+      <div className="accounts-title">
+        <h1>{path[path.length - 1]?.name ?? placeName}</h1>
+        {canWrite && (
+          <>
+            <button
+              type="button"
+              className="accounts-button accounts-title__second"
+              disabled={!isLoaded || !isOnline || isTooDeep}
+              onClick={() => setModal({ type: "newFolder" })}
+            >
+              New folder
+            </button>
+            {/* else it's below, with the text about it */}
+            {!(isLoaded && isEmpty) && newDrawingButton}
+          </>
+        )}
+      </div>
+      {team && parentId === null && (
+        <TeamBar team={team} teamStore={teamStore} isOnline={isOnline} />
+      )}
+      {!team && <BrowserDrawingOffer store={store} />}
+      {!team && libraryOffer.items && (
+        <LibraryOffer
+          items={libraryOffer.items}
+          onAdd={library.add}
+          onClose={libraryOffer.close}
+        />
+      )}
+      {isFolderMissing && (
+        <p className="accounts-hint">
+          {allFolders?.some(({ id }) => id === folderId)
+            ? "That folder is in the trash. Here are your other drawings."
+            : "That folder doesn't exist anymore. Here are all your drawings."}
         </p>
-      );
-    }
-    if (isTrash) {
-      return (
+      )}
+      {isLoaded && !isOnline && (
+        <p className="accounts-hint" role="status">
+          You're offline. This list may be out of date.
+        </p>
+      )}
+      {canWrite && isFull && (
+        <p className="accounts-hint">
+          {team ? "The team has" : "You have"} {MAX_DRAWINGS} drawings, which is
+          the most {team ? "a team" : "an account"} can have. Delete some to add
+          new ones.
+        </p>
+      )}
+      {canWrite && isTooDeep && (
+        <p className="accounts-hint">
+          Folders can be {MAX_FOLDER_DEPTH} deep, so this one can't have more
+          inside.
+        </p>
+      )}
+      {renderStatus() ?? (
+        <>
+          {hasLatest && renderLatest()}
+          {isEmpty ? (
+            renderEmpty()
+          ) : (
+            <section className="accounts-section">
+              {hasLatest && <h2>Folders and drawings</h2>}
+              {renderRows()}
+            </section>
+          )}
+        </>
+      )}
+    </>
+  );
+
+  const renderTrash = () => (
+    <>
+      {renderStatus() ?? (
         <Trash
           title={team ? `Trash of “${team.name}”` : "Trash"}
           items={trashedItems}
@@ -756,221 +1103,145 @@ export const Dashboard = ({
           onRestore={restoreItem}
           onDelete={deleteForever}
         />
-      );
-    }
-    if (!visibleFolders.length && !visibleDrawings.length) {
-      return (
-        <p className="accounts-empty">
-          {isSearching
-            ? `No file or folder is called “${search.trim()}”.`
-            : parentId === null
-            ? canWrite
-              ? "Nothing here yet. Create a drawing to get started."
-              : "Nothing here yet."
-            : "This folder is empty."}
-        </p>
-      );
-    }
-    return (
-      <ul className="accounts-items">
-        {visibleFolders.map((folder) => {
-          const count = [...folders, ...drawings].filter(
-            (item) => getVisibleParentId(folders, item) === folder.id,
-          ).length;
-          return renderItem(
-            { type: "folder", item: folder },
-            getDashboardURL(folder.id, teamId),
-            <FolderIcon />,
-            pluralize(count, "item"),
-          );
-        })}
-        {visibleDrawings.map((drawing) =>
-          renderItem(
-            { type: "drawing", item: drawing },
-            getEditURL(drawing.id, teamId),
-            <DrawingIcon />,
-            unsavedIds.includes(drawing.id) ? (
-              <strong>Not saved yet</strong>
-            ) : (
-              <>
-                {getNewComments(drawing) > 0 && (
-                  <span className="accounts-item__new">
-                    {pluralize(getNewComments(drawing), "new comment")}
-                  </span>
-                )}
-                {drawing.share && "Shared · "}
-                <time dateTime={new Date(drawing.updatedAt).toISOString()}>
-                  {formatTime(drawing.updatedAt)}
-                </time>
-              </>
-            ),
-          ),
-        )}
-      </ul>
-    );
-  };
+      )}
+    </>
+  );
+
+  /** The pages above the one that's open, and that one. */
+  const breadcrumbs: { name: string; href?: string }[] =
+    search !== null
+      ? [{ name: "Search" }]
+      : isSettings
+      ? [{ name: "Settings" }]
+      : [
+          ...(team || !isTrash
+            ? [{ name: placeName, href: getDashboardURL(null, teamId) }]
+            : []),
+          ...(isTrash
+            ? [{ name: "Trash" }]
+            : path.map(({ id, name }) => ({
+                name,
+                href: getDashboardURL(id, teamId),
+              }))),
+        ];
 
   return (
     <div className="accounts-dashboard">
-      <header className="accounts-header">
-        <nav aria-label="Main">
-          <PageLink
-            href={getDashboardURL()}
-            aria-current={isSettings || isTrash || team ? undefined : "page"}
-          >
-            My drawings
-          </PageLink>
-          <PageLink
-            href={getTrashURL()}
-            aria-current={isTrash && !team ? "page" : undefined}
-          >
-            Trash
-          </PageLink>
-          <PageLink
-            href={SETTINGS_URL}
-            aria-current={isSettings ? "page" : undefined}
-          >
-            Settings
-          </PageLink>
-          <a href={WHITEBOARD_URL}>Whiteboard</a>
-        </nav>
-        <span className="accounts-header__user">{displayName}</span>
-        <button
-          type="button"
-          className="accounts-button accounts-header__sign-out"
-          onClick={requestSignOut}
-        >
-          Sign out
-        </button>
-      </header>
+      {menu.isOpen && (
+        // Escape and the links in it close it as well
+        <div className="accounts-backdrop" onPointerDown={menu.close} />
+      )}
+      <aside
+        ref={menu.menuRef}
+        id="accounts-sidebar"
+        className={clsx("accounts-sidebar", {
+          "accounts-sidebar--open": menu.isOpen,
+        })}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && menu.isOpen) {
+            menu.close();
+          }
+        }}
+        onClick={(event) => {
+          // also if it goes to the page that's open already
+          if ((event.target as Element).closest("a")) {
+            setSearch(null);
+            menu.dismiss();
+          }
+        }}
+      >
+        <Sidebar
+          page={isSettings ? "settings" : isTrash ? "trash" : "drawings"}
+          team={team}
+          teams={isSharingEnabled ? teams : null}
+          isOnline={isOnline}
+          onCreateTeam={onCreateTeam}
+          folders={sortedFolders.filter(
+            (folder) => getVisibleParentId(sortedFolders, folder) === null,
+          )}
+          openPath={path}
+          onSearch={openSearch}
+          displayName={displayName}
+          email={user.email}
+          theme={theme}
+          onThemeChange={onThemeChange}
+          onSignOut={requestSignOut}
+        />
+      </aside>
 
-      <main className="accounts-content">
-        {isSettings ? (
-          <Settings
-            // the name arrives a moment after the page
-            key={displayName}
-            user={user}
-            store={accountStore}
-            teams={teams ?? []}
-            teamStore={teamStore}
-            drafts={accountDrafts}
-            displayName={displayName}
-            onDisplayNameChange={onDisplayNameChange}
-            theme={theme}
-            onThemeChange={onThemeChange}
-            onSignOut={requestSignOut}
-          />
-        ) : isTrash ? (
-          <>
-            {team && (
-              <nav className="accounts-path" aria-label="Folder path">
-                <PageLink href={getDashboardURL(null, teamId)}>
-                  {team.name}
-                </PageLink>
-              </nav>
-            )}
-            {renderItems()}
-          </>
-        ) : (
-          <>
-            {isSharingEnabled && teams && (
-              <TeamsNav
-                teams={teams}
-                currentId={teamId}
-                isOnline={isOnline}
-                onCreate={onCreateTeam}
-              />
-            )}
-            {!team && <BrowserDrawingOffer store={store} />}
-            {!team && libraryOffer.items && (
-              <LibraryOffer
-                items={libraryOffer.items}
-                onAdd={library.add}
-                onClose={libraryOffer.close}
-              />
-            )}
-            {path.length > 0 && (
-              <nav className="accounts-path" aria-label="Folder path">
-                <PageLink href={getDashboardURL(null, teamId)}>
-                  {placeName}
-                </PageLink>
-                {path.slice(0, -1).map((folder) => (
-                  <PageLink
-                    key={folder.id}
-                    href={getDashboardURL(folder.id, teamId)}
-                  >
-                    {folder.name}
-                  </PageLink>
-                ))}
-              </nav>
-            )}
-            <div className="accounts-title">
-              <h1>{path[path.length - 1]?.name ?? placeName}</h1>
-              {canWrite && (
-                <>
-                  <button
-                    type="button"
-                    className="accounts-button"
-                    disabled={!isLoaded || !isOnline || isTooDeep}
-                    onClick={() => setModal({ type: "newFolder" })}
-                  >
-                    New folder
-                  </button>
-                  <button
-                    type="button"
-                    className="accounts-button accounts-button--primary"
-                    disabled={!isLoaded || !isOnline || isFull}
-                    onClick={() => setModal({ type: "newDrawing" })}
-                  >
-                    New drawing
-                  </button>
-                </>
-              )}
-            </div>
-            {team && parentId === null && (
-              <TeamBar team={team} teamStore={teamStore} isOnline={isOnline} />
-            )}
-            {isFolderMissing && (
-              <p className="accounts-hint">
-                {allFolders?.some(({ id }) => id === folderId)
-                  ? "That folder is in the trash. Here are your other drawings."
-                  : "That folder doesn't exist anymore. Here are all your drawings."}
-              </p>
-            )}
-            {isLoaded && !isOnline && (
-              <p className="accounts-hint" role="status">
-                You're offline. This list may be out of date.
-              </p>
-            )}
-            {canWrite && isFull && (
-              <p className="accounts-hint">
-                {team ? "The team has" : "You have"} {MAX_DRAWINGS} drawings,
-                which is the most {team ? "a team" : "an account"} can have.
-                Delete some to add new ones.
-              </p>
-            )}
-            {canWrite && isTooDeep && (
-              <p className="accounts-hint">
-                Folders can be {MAX_FOLDER_DEPTH} deep, so this one can't have
-                more inside.
-              </p>
-            )}
-            {isLoaded && (folders.length > 0 || drawings.length > 0) && (
-              <input
-                ref={searchRef}
-                type="search"
-                className="accounts-input accounts-search"
-                aria-label="Search all files and folders"
-                placeholder="Search all files and folders"
-                autoComplete="off"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            )}
-            {renderItems()}
-          </>
-        )}
-      </main>
+      <div
+        ref={panelRef}
+        className="accounts-panel"
+        tabIndex={-1}
+        inert={menu.isOpen}
+      >
+        <header className="accounts-bar">
+          <button
+            ref={menu.buttonRef}
+            type="button"
+            className="accounts-icon-button accounts-bar__small"
+            aria-label="Open menu"
+            aria-expanded={menu.isOpen}
+            aria-controls="accounts-sidebar"
+            onClick={menu.open}
+          >
+            {HamburgerMenuIcon}
+          </button>
+          <nav className="accounts-path" aria-label="Folder path">
+            <ol>
+              {breadcrumbs.map(({ name, href }, index) => (
+                <li key={href ?? name}>
+                  {index < breadcrumbs.length - 1 && href ? (
+                    <PageLink href={href}>{name}</PageLink>
+                  ) : (
+                    <span aria-current="page">{name}</span>
+                  )}
+                </li>
+              ))}
+            </ol>
+          </nav>
+          {team?.role === "owner" && (
+            <TeamAvatars team={team} teamStore={teamStore} />
+          )}
+          <button
+            type="button"
+            className="accounts-icon-button accounts-bar__small"
+            aria-label="Search"
+            onClick={openSearch}
+          >
+            {searchIcon}
+          </button>
+        </header>
+
+        <main
+          className={clsx("accounts-content", {
+            "accounts-content--narrow": isSettings || isTrash,
+          })}
+        >
+          {search !== null ? (
+            renderSearch()
+          ) : isSettings ? (
+            <Settings
+              // the name arrives a moment after the page
+              key={displayName}
+              user={user}
+              store={accountStore}
+              teams={teams ?? []}
+              teamStore={teamStore}
+              drafts={accountDrafts}
+              displayName={displayName}
+              onDisplayNameChange={onDisplayNameChange}
+              theme={theme}
+              onThemeChange={onThemeChange}
+              onSignOut={requestSignOut}
+            />
+          ) : isTrash ? (
+            renderTrash()
+          ) : (
+            renderPlace()
+          )}
+        </main>
+      </div>
       <MessageBar message={message} onClose={() => setMessage(null)} />
       {modal && renderModal(modal)}
     </div>

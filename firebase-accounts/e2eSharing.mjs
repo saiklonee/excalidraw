@@ -179,7 +179,7 @@ await runTest(async () => {
 
   await step("the guest's changes are saved without the owner", async () => {
     await page.getByRole("button", { name: "Back to dashboard" }).click();
-    await page.getByText("Shared · ").waitFor();
+    await page.getByText("Shared", { exact: true }).first().waitFor();
     await screenshot(page, "dashboard-shared");
     await drawRectangle(guest.page, 240, 100);
     await waitForStatus(guest.page, "Saving");

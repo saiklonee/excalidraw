@@ -276,7 +276,7 @@ await runTest(async () => {
 
   await step("drawings move between the account and the team", async () => {
     await owner
-      .getByRole("navigation", { name: "Main" })
+      .getByRole("navigation", { name: "Drawings" })
       .getByRole("link", { name: "My drawings" })
       .click();
     await newDrawing(owner, "Sketch");

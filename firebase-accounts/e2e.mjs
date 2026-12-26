@@ -230,7 +230,8 @@ await runTest(async () => {
     await confirm(page, "Leave");
     await alice.setOffline(false);
     await page.getByText("Not saved yet").waitFor();
-    await page.getByRole("button", { name: "Sign out" }).first().click();
+    await page.locator(".accounts-user__button").click();
+    await page.getByRole("button", { name: "Sign out" }).click();
     await page.getByText("Sign out and lose changes?").waitFor();
     await confirm(page, "Cancel");
     await page.close();
@@ -297,7 +298,7 @@ await runTest(async () => {
     // opening a folder shows what's in it
     await item(dashboard, "Old work").click();
     await dashboard.getByText("This folder is empty").waitFor();
-    assert.equal(await dashboard.getByRole("searchbox").inputValue(), "");
+    assert.equal(await dashboard.getByRole("searchbox").count(), 0);
   });
 
   await step("an AI app connects, draws and edits", async () => {
@@ -483,6 +484,7 @@ await runTest(async () => {
     await signIn(phone, aliceEmail);
     await phone.getByLabel("Dark").check();
     await screenshot(phone, "phone-settings");
+    await phone.getByRole("button", { name: "Open menu" }).click();
     await phone.getByRole("link", { name: "My drawings" }).click();
     await item(phone, "Work").click();
     await item(phone, "Plan").first().waitFor();
@@ -503,6 +505,7 @@ await runTest(async () => {
     await openMenu(phone, "Plan (copy from this device)", "Delete");
     await phone.getByText("is in the trash").waitFor();
     await screenshot(phone, "phone-deleted");
+    await phone.getByRole("button", { name: "Open menu" }).click();
     await phone.getByRole("link", { name: "Trash" }).click();
     await phone.getByText("30 days left").waitFor();
     await screenshot(phone, "phone-trash");
@@ -554,7 +557,8 @@ await runTest(async () => {
     await screenshot(dashboard, "file-in-trash");
     await dashboard.getByRole("link", { name: "Go to your" }).click();
     await dashboard.getByRole("link", { name: "Trash" }).click();
-    await dashboard.getByText("2 files and 1 folder · 30 days left").waitFor();
+    await dashboard.getByText("With 2 files and 1 folder").waitFor();
+    await dashboard.getByText("30 days left").waitFor();
     await screenshot(dashboard, "trash");
     await dashboard.getByRole("button", { name: "Restore Work" }).click();
     await dashboard.getByText("Nothing here.").waitFor();
@@ -615,7 +619,7 @@ await runTest(async () => {
     await dashboard.getByLabel("Display name").fill("Alice A.");
     await dashboard.getByRole("button", { name: "Save" }).click();
     await dashboard
-      .locator(".accounts-header__user", { hasText: "Alice A." })
+      .locator(".accounts-user__name", { hasText: "Alice A." })
       .waitFor();
     await screenshot(dashboard, "settings");
     await dashboard.getByRole("button", { name: "Delete account" }).click();

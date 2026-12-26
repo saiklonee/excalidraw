@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
+import { save as saveIcon } from "@excalidraw/excalidraw/components/icons";
+
 import { DrawingIcon, FolderIcon, pluralize } from "./items";
 import { getServerTime } from "./serverTime";
 import { getContents, isExpired, TRASH_DAYS } from "./tree";
-import { Modal } from "./ui";
+import { Chip, EmptyState, Modal } from "./ui";
 
 import type { Item } from "./items";
 import type { Drawing, Folder } from "./types";
@@ -139,29 +141,47 @@ export const Trash = ({
           </button>
         )}
       </div>
-      <p className="accounts-hint accounts-trash-hint">
-        {items.length
-          ? `Things are deleted for good after ${TRASH_DAYS} days. Until then, you can restore them.`
-          : `Nothing here. Files and folders you delete are kept here for ${TRASH_DAYS} days.`}
-      </p>
+      {items.length ? (
+        <p className="accounts-hint">
+          Things are deleted for good after {TRASH_DAYS} days. Until then, you
+          can restore them.
+        </p>
+      ) : (
+        <EmptyState
+          art={<FolderIcon count={0} />}
+          text={`Nothing here. Files and folders you delete are kept here for ${TRASH_DAYS} days.`}
+        />
+      )}
       <ul className="accounts-items">
         {items.map((target) => {
           const { type, item } = target;
           const contents = getContentsText(target, folders, drawings);
           return (
             <li key={item.id} className="accounts-item accounts-item--trashed">
-              <span
-                className={`accounts-item__icon accounts-item__icon--${type}`}
-              >
-                {type === "folder" ? <FolderIcon /> : <DrawingIcon />}
+              <span className="accounts-item__icon">
+                {type === "folder" ? (
+                  <FolderIcon
+                    count={
+                      Object.values(
+                        getContents(folders, drawings, item.id),
+                      ).flat().length
+                    }
+                  />
+                ) : (
+                  <DrawingIcon id={item.id} />
+                )}
               </span>
-              <span className="accounts-item__name">{item.name}</span>
+              <span className="accounts-item__name">
+                {item.name}
+                {contents && (
+                  <span className="accounts-item__path">With {contents}</span>
+                )}
+              </span>
               <span className="accounts-item__detail">
-                {contents && `${contents} · `}
                 {unsavedIds.includes(item.id) && (
-                  <>
-                    <strong>Not saved yet</strong> ·{" "}
-                  </>
+                  <Chip type="unsaved" icon={saveIcon}>
+                    Not saved yet
+                  </Chip>
                 )}
                 {getTimeLeft(item.trashedAt!)}
               </span>
@@ -177,7 +197,7 @@ export const Trash = ({
                 </button>
                 <button
                   type="button"
-                  className="accounts-button accounts-button--quiet-danger"
+                  className="accounts-button accounts-button--ghost accounts-button--quiet-danger"
                   aria-label={`Delete ${item.name} forever`}
                   disabled={!isOnline}
                   onClick={() => setDeleting(target)}

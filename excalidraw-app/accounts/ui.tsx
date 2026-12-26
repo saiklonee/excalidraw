@@ -1,4 +1,11 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import clsx from "clsx";
+import React, {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { navigate } from "./router";
 
@@ -78,6 +85,174 @@ export const ErrorText = ({ children }: { children: string | null }) =>
     </p>
   ) : null;
 
+/** What something's state means, never just decoration. */
+export const Chip = ({
+  type,
+  icon,
+  children,
+}: {
+  type: "shared" | "unsaved" | "new";
+  icon: React.ReactNode;
+  children: React.ReactNode;
+}) => (
+  <span className={`accounts-chip accounts-chip--${type}`}>
+    {icon}
+    {children}
+  </span>
+);
+
+/** Grey shapes where a list is about to be. */
+export const PlaceholderRows = ({ count }: { count: number }) => (
+  <div aria-hidden="true">
+    {Array.from({ length: count }, (_, index) => (
+      <div key={index} className="accounts-placeholder-row">
+        <span className="accounts-placeholder" />
+        <span className="accounts-placeholder" />
+        <span className="accounts-placeholder" />
+      </div>
+    ))}
+  </div>
+);
+
+/** A page or list that has nothing to show: why, and what to do about it. */
+export const EmptyState = ({
+  art,
+  text,
+  role,
+  children,
+}: {
+  art: React.ReactNode;
+  text: string;
+  role?: "alert" | "status";
+  children?: React.ReactNode;
+}) => (
+  <div className="accounts-empty" role={role}>
+    <span className="accounts-empty__art">{art}</span>
+    <p>{text}</p>
+    {children}
+  </div>
+);
+
+/** from the button, and to the end of the window */
+const MENU_MARGIN = 24;
+
+/** A button that opens what's in `children`, until something else is used. */
+export const Menu = ({
+  className,
+  buttonClassName,
+  label,
+  button,
+  children,
+}: {
+  className?: string;
+  buttonClassName: string;
+  /** what the button is called, if it doesn't say so itself */
+  label?: string;
+  button: React.ReactNode;
+  /** `close` puts the focus back on the button */
+  children: (close: () => void) => React.ReactNode;
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  /** when there's no room below the button */
+  const [isAbove, setIsAbove] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const close = () => {
+    setIsOpen(false);
+    buttonRef.current?.focus();
+  };
+
+  useLayoutEffect(() => {
+    if (isOpen && buttonRef.current && menuRef.current) {
+      const { bottom } = buttonRef.current.getBoundingClientRect();
+      const height = menuRef.current.offsetHeight + MENU_MARGIN;
+      setIsAbove(bottom + height > window.innerHeight);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      if (!ref.current?.contains(event.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [isOpen]);
+
+  return (
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+    <div
+      ref={ref}
+      className={clsx("accounts-menu-anchor", className)}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && isOpen) {
+          event.stopPropagation();
+          close();
+        }
+      }}
+      onBlur={(event) => {
+        if (
+          event.relatedTarget &&
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          setIsOpen(false);
+        }
+      }}
+    >
+      <button
+        ref={buttonRef}
+        type="button"
+        className={buttonClassName}
+        aria-label={label}
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen(!isOpen)}
+      >
+        {button}
+      </button>
+      {isOpen && (
+        <div
+          ref={menuRef}
+          className={clsx("accounts-menu", { "accounts-menu--above": isAbove })}
+        >
+          {children(close)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const MAX_FACES = 3;
+
+const getInitials = (name: string) => {
+  const words = name.trim().split(/\s+/);
+  return [words[0], words.length > 1 ? words[words.length - 1] : ""]
+    .map((word) => [...word][0] ?? "")
+    .join("")
+    .toLocaleUpperCase();
+};
+
+export const Avatar = ({ name }: { name: string }) => (
+  <span className="accounts-avatar" aria-hidden="true">
+    {getInitials(name)}
+  </span>
+);
+
+export const Avatars = ({ names }: { names: readonly string[] }) => (
+  <span className="accounts-avatars" role="img" aria-label={names.join(", ")}>
+    {names.slice(0, MAX_FACES).map((name, index) => (
+      <Avatar key={index} name={name} />
+    ))}
+    {names.length > MAX_FACES && (
+      <span className="accounts-avatar">+{names.length - MAX_FACES}</span>
+    )}
+  </span>
+);
+
 /** What dialogs have in common. */
 export const Dialog = ({
   title,
@@ -94,7 +269,8 @@ export const Dialog = ({
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
-  useEffect(() => {
+  // before the dialog is taken away, so that the focus goes back to where it was
+  useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => dialog?.close();
