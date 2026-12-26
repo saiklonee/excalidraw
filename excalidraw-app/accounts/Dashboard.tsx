@@ -891,7 +891,7 @@ export const Dashboard = ({
       </EmptyState>
     ) : (
       <EmptyState
-        art={<FolderIcon count={0} />}
+        art={<FolderIcon />}
         text={
           canWrite
             ? "This folder is empty. Create a drawing in it, or move one here."
@@ -912,7 +912,7 @@ export const Dashboard = ({
         return renderItem(
           { type: "folder", item: folder },
           getDashboardURL(folder.id, teamId),
-          <FolderIcon count={count} />,
+          <FolderIcon />,
           pluralize(count, "item"),
           isNewFolder(folder.id),
         );

@@ -148,7 +148,7 @@ export const Trash = ({
         </p>
       ) : (
         <EmptyState
-          art={<FolderIcon count={0} />}
+          art={<FolderIcon />}
           text={`Nothing here. Files and folders you delete are kept here for ${TRASH_DAYS} days.`}
         />
       )}
@@ -160,13 +160,7 @@ export const Trash = ({
             <li key={item.id} className="accounts-item accounts-item--trashed">
               <span className="accounts-item__icon">
                 {type === "folder" ? (
-                  <FolderIcon
-                    count={
-                      Object.values(
-                        getContents(folders, drawings, item.id),
-                      ).flat().length
-                    }
-                  />
+                  <FolderIcon />
                 ) : (
                   <DrawingIcon id={item.id} />
                 )}

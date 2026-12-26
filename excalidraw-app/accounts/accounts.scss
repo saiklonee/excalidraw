@@ -13,6 +13,7 @@
   --accounts-bg: #ffffff;
   --accounts-input: #ffffff;
   --accounts-paper: #ffffff;
+  --accounts-folder: #e0dfff;
 
   --accounts-hover: rgb(20 20 30 / 5%);
   --accounts-line: rgb(20 20 30 / 10%);
@@ -57,6 +58,7 @@
     --accounts-bg: #1e1e22;
     --accounts-input: #121214;
     --accounts-paper: #26262b;
+    --accounts-folder: #403e6a;
 
     --accounts-hover: rgb(255 255 255 / 5.5%);
     --accounts-line: rgb(255 255 255 / 8%);
@@ -504,7 +506,7 @@
   }
 }
 
-// Sheets and pads
+// Sheets and folders
 
 .accounts-pen-line {
   fill: none;
@@ -580,24 +582,18 @@
     stroke: var(--accounts-input-line);
   }
 
-  &__cover {
-    fill: color-mix(
-      in srgb,
-      var(--accounts-primary) 20%,
-      var(--accounts-paper)
-    );
-    stroke: var(--accounts-primary);
-  }
-
-  &__ring {
-    fill: none;
-    stroke: var(--accounts-primary);
-    stroke-width: 1.4;
-  }
-
   .accounts-pen-line {
     stroke-width: 6.5;
   }
+}
+
+.accounts-folder {
+  display: block;
+  fill: var(--accounts-folder);
+  stroke: var(--accounts-text);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .accounts-logo {
@@ -1136,16 +1132,12 @@
       height: 6.25rem;
     }
 
-    .accounts-art {
+    .accounts-folder {
       width: 6rem;
       height: 5.25rem;
       // so that it lines up with the text
-      margin-inline-start: -0.625rem;
-      stroke-width: 0.6;
-    }
-
-    .accounts-art__ring {
-      stroke-width: 0.9;
+      margin-inline-start: -0.5rem;
+      stroke-width: 0.75;
     }
   }
 
